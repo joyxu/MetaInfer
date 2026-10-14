@@ -76,7 +76,8 @@ def _requires_accelerator_telemetry(req: Dict[str, Any]) -> bool:
     backend = str(req.get("accelerator_backend") or "").lower()
     return any(
         token in f"{target} {backend}"
-        for token in ("hygon", "nvidia", "amd", "cuda", "hip", "dtk", "h100", "a100", "mi300")
+        for token in ("hygon", "nvidia", "amd", "cuda", "hip", "dtk", "h100",
+                      "a100", "mi300", "ascend", "cann", "npu", "davinci")
     )
 
 
@@ -104,6 +105,8 @@ def _preferred_telemetry_backend(req: Dict[str, Any]) -> Optional[str]:
         return "rocm-smi"
     if any(token in value for token in ("nvidia", "cuda", "h100", "a100")):
         return "nvidia-smi"
+    if any(token in value for token in ("ascend", "cann", "npu", "davinci")):
+        return "npu-smi"
     return None
 
 

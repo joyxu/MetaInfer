@@ -4,16 +4,18 @@ Reports per-GPU identity (uuid, name, memory, pci bus) at worker startup so the
 scoreboard can address GPU slots by logical index. The index used by
 ``CUDA_VISIBLE_DEVICES`` matches the index reported here.
 
-Two backends:
+Three backends:
 - NVIDIA: ``nvidia-smi --query-gpu=index,uuid,name,memory.total,pci.bus_id``
 - AMD ROCm: ``rocm-smi --showproductname`` + parse (less structured; best-effort)
+- Huawei Ascend: ``npu-smi info`` + parse (box-drawn table; best-effort)
 
-If neither tool is on PATH, returns an empty dict — the worker can still run
-CPU-only jobs.
+If none of the tools is on PATH, returns an empty dict — the worker can still
+run CPU-only jobs.
 """
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 from typing import Dict
@@ -25,9 +27,11 @@ def detect_gpu_topology() -> Dict[int, Dict[str, object]]:
     Indexes are integers (0-based) matching ``nvidia-smi``'s reported index.
     On ROCm, where the concept of "index" is less canonical, we use the
     rendering-card index from the ordered list returned by ``rocm-smi``.
+    On Ascend, we use the NPU id from ``npu-smi info``'s first column.
 
-    Empty dict means no GPU detected. The caller (worker registration) still
-    records the worker — it just won't be selectable for GPU-slot acquires.
+    Empty dict means no accelerator detected. The caller (worker registration)
+    still records the worker — it just won't be selectable for accelerator-slot
+    acquires.
     """
     nvidia = shutil.which("nvidia-smi")
     if nvidia:
@@ -35,7 +39,20 @@ def detect_gpu_topology() -> Dict[int, Dict[str, object]]:
     rocm = shutil.which("rocm-smi") or _find_rocm_smi_fallback()
     if rocm:
         return _detect_rocm(rocm)
+    npu = shutil.which("npu-smi") or _find_npu_smi_fallback()
+    if npu:
+        return _detect_npu(npu)
     return {}
+
+
+def _find_npu_smi_fallback() -> str | None:
+    """Ascend ``npu-smi`` fallback paths (mirrors the ROCm pattern)."""
+    import os
+    for cand in ("/usr/local/sbin/npu-smi", "/usr/local/bin/npu-smi",
+                 "/usr/sbin/npu-smi", "/usr/bin/npu-smi"):
+        if os.path.exists(cand) and os.access(cand, os.X_OK):
+            return cand
+    return None
 
 
 def _find_rocm_smi_fallback() -> str | None:
@@ -138,3 +155,63 @@ def _parse_rocm_mem(s: object) -> int:
         return int(float(s))
     except ValueError:
         return 0
+
+
+def _detect_npu(npu_smi: str) -> Dict[int, Dict[str, object]]:
+    """Best-effort Ascend NPU topology via ``npu-smi info``.
+
+    ``npu-smi`` has no CSV/JSON output, so we parse the box-drawn table. Each
+    NPU contributes two row shapes:
+
+        | <npu_id> <name>   | <health> | <power> <temp> ... |     (name row)
+        | <npu_id> <chip>   | <bus-id> | <aicore> <mem> ... |     (chip row)
+
+    Name and memory are best-effort; the index comes from the first column.
+    """
+    try:
+        proc = subprocess.run(
+            [npu_smi, "info"], capture_output=True, text=True, timeout=10,
+        )
+    except (subprocess.SubprocessError, OSError):
+        return {}
+    return parse_npu_smi_info(proc.stdout)
+
+
+def parse_npu_smi_info(output: str) -> Dict[int, Dict[str, object]]:
+    """Parse ``npu-smi info`` text → ``{npu_id: {uuid, name, ...}}``.
+
+    Pure function so it is unit-testable without a real NPU. The first cell
+    packs ``"<npu_id>  <descriptor>"``; a non-numeric descriptor is the
+    product name (e.g. ``910B``), a numeric one is the chip id. The largest
+    ``used / total`` pair on a row is taken as total device memory.
+    """
+    topo: Dict[int, Dict[str, object]] = {}
+    for line in output.splitlines():
+        if "|" not in line:
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if not cells:
+            continue
+        head = cells[0].split()
+        if not head or not head[0].isdigit():
+            continue
+        idx = int(head[0])
+        entry = topo.setdefault(
+            idx,
+            {"uuid": f"npu-{idx}", "name": None,
+             "total_memory_mib": 0, "pci_id": ""},
+        )
+        descriptor = head[1] if len(head) > 1 else ""
+        if descriptor and not descriptor.isdigit():
+            entry["name"] = descriptor
+        bus = re.search(
+            r"\b([0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-9a-fA-F])\b",
+            line,
+        )
+        if bus and not entry["pci_id"]:
+            entry["pci_id"] = bus.group(1)
+        for _used, total in re.findall(r"(\d+)\s*/\s*(\d+)", line):
+            total_i = int(total)
+            if total_i > int(entry["total_memory_mib"] or 0):
+                entry["total_memory_mib"] = total_i
+    return topo

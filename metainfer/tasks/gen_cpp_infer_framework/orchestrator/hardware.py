@@ -99,14 +99,24 @@ def execution_environment(req: Dict[str, Any], iter_dir: Path) -> Dict[str, str]
     """Return the environment shared by B self-tests and C/E oracles."""
     selected, profile = require_hardware_profile(req)
     compiler = str(profile["build"]["compiler"]["command"])
-    return {
+    env = {
         "METAINFER_TARGET_HARDWARE": selected,
         "METAINFER_HARDWARE_PROFILE": str(profile["id"]),
         "METAINFER_HARDWARE_PROFILE_FILE": str(
             iter_dir / _BINDING_DIR / _PROFILE_SNAPSHOT
         ),
-        "METAINFER_HIPCC": compiler,
+        "METAINFER_ACCELERATOR_CC": compiler,
     }
+    # Backward-compatible alias: the DTK/HIP profiles still publish
+    # METAINFER_HIPCC, which the generated HIP build.sh consumes.
+    if not _is_ascend_profile(profile):
+        env["METAINFER_HIPCC"] = compiler
+    return env
+
+
+def _is_ascend_profile(profile: Dict[str, Any]) -> bool:
+    build_system = str((profile.get("build") or {}).get("build_system") or "").lower()
+    return build_system in ("cmake_ascend", "cann", "ascend")
 
 
 def profiler_launch_command(req: Dict[str, Any]) -> List[str]:
@@ -128,6 +138,13 @@ def profiler_artifact_globs(req: Dict[str, Any]) -> List[str]:
 
 def _render_build_script(selected: str, profile: Dict[str, Any]) -> str:
     """Render the only build command path used by a selected platform."""
+    if _is_ascend_profile(profile):
+        return _render_ascend_build_script(selected, profile)
+    return _render_hip_build_script(selected, profile)
+
+
+def _render_hip_build_script(selected: str, profile: Dict[str, Any]) -> str:
+    """DTK/HIP (ROCm) build path."""
     build = profile["build"]
     cache = build["cmake_cache"]
     compiler = str(build["compiler"]["command"])
@@ -160,6 +177,53 @@ if [[ ! -f "$ROOT/CMakeLists.txt" ]]; then
 fi
 
 export HIPCXX="$(command -v "$HIPCC_BIN")"
+if [[ -f "$ROOT/build/CMakeCache.txt" ]]; then
+  CACHE_HOME="$(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "$ROOT/build/CMakeCache.txt" | head -n 1)"
+  if [[ -n "$CACHE_HOME" && "$CACHE_HOME" != "$ROOT" ]]; then
+    echo "discarding copied CMake cache from $CACHE_HOME" >&2
+    rm -rf -- "$ROOT/build"
+  fi
+fi
+cmake -S "$ROOT" -B "$ROOT/build" {quoted_args}
+cmake --build "$ROOT/build" --parallel "${{METAINFER_BUILD_JOBS:-{parallel_jobs}}}"
+'''
+
+
+def _render_ascend_build_script(selected: str, profile: Dict[str, Any]) -> str:
+    """CANN/Ascend C build path (cmake driven by the Ascend toolkit)."""
+    build = profile["build"]
+    cache = build["cmake_cache"]
+    compiler = str(build["compiler"]["command"])
+    parallel_jobs = max(1, int(build.get("parallel_jobs", 4)))
+    cache_args = [
+        "-DCMAKE_BUILD_TYPE=Release",
+        *(f"-D{k}={v}" for k, v in cache.items()),
+    ]
+    quoted_args = " ".join(shlex.quote(arg) for arg in cache_args)
+    quoted_selected = shlex.quote(selected)
+    quoted_compiler = shlex.quote(compiler)
+    return f'''#!/usr/bin/env bash
+# SYSTEM-OWNED FILE. Generated from hardware_profiles.yaml for {quoted_selected}.
+# Do not edit: the orchestrator regenerates this file before C/E execution.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${{BASH_SOURCE[0]}}")" && pwd)"
+CC_BIN="${{METAINFER_ACCELERATOR_CC:-{quoted_compiler}}}"
+if ! command -v "$CC_BIN" >/dev/null 2>&1; then
+  echo "required Ascend C compiler not found: $CC_BIN" >&2
+  exit 127
+fi
+if ! command -v cmake >/dev/null 2>&1; then
+  echo "required build tool not found: cmake" >&2
+  exit 127
+fi
+if [[ ! -f "$ROOT/CMakeLists.txt" ]]; then
+  echo "missing CMakeLists.txt in $ROOT" >&2
+  exit 2
+fi
+
+# CANN toolkit location; the project CMakeLists is expected to consume it.
+export ASCEND_HOME_PATH="${{ASCEND_HOME_PATH:-/usr/local/Ascend/ascend-toolkit/latest}}"
 if [[ -f "$ROOT/build/CMakeCache.txt" ]]; then
   CACHE_HOME="$(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "$ROOT/build/CMakeCache.txt" | head -n 1)"
   if [[ -n "$CACHE_HOME" && "$CACHE_HOME" != "$ROOT" ]]; then

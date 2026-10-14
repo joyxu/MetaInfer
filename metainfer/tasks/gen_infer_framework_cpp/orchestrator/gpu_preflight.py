@@ -15,8 +15,12 @@ Supported platforms (auto-detected at call time):
     VRAM on older builds); we scan ``/proc/*/fd`` for open
     ``/dev/dri/renderD*`` handles as a fallback to estimate VRAM-using
     processes.
-  * **Neither tool on PATH** — silent no-op. The benchmark proceeds; the
-    preflight is best-effort.
+  * **Huawei Ascend** — ``npu-smi info`` has no per-process VRAM query in
+    older builds, so we lean on a ``/proc/*/fd`` scan for open
+    ``/dev/davinci*`` / ``/dev/hisi_hdc`` handles, plus a best-effort PID
+    extraction from the ``npu-smi`` process table.
+  * **None of these tools on PATH** — silent no-op. The benchmark proceeds;
+    the preflight is best-effort.
 
 Observation is the default. Termination is permitted only when a caller
 explicitly opts in and supplies an exact task-owned PID. The PID must also
@@ -55,13 +59,13 @@ class GpuOccupant:
     pid: int
     vram_mib: float = 0.0  # 0 if unknown (e.g. older rocm-smi)
     command: str = ""
-    source: str = ""  # "nvidia-smi" / "rocm-smi" / "proc-fd-scan"
+    source: str = ""  # "nvidia-smi" / "rocm-smi" / "npu-smi" / "proc-fd-scan"
 
 
 @dataclass
 class PreflightResult:
     """Outcome of one preflight call. Always serialized to timeline events."""
-    tool: str = "none"  # nvidia-smi / rocm-smi / proc-fd-scan / none
+    tool: str = "none"  # nvidia-smi / rocm-smi / npu-smi / proc-fd-scan / none
     checked_at: float = field(default_factory=time.time)
     occupants: List[Dict[str, Any]] = field(default_factory=list)
     killed: List[Dict[str, Any]] = field(default_factory=list)
@@ -90,6 +94,19 @@ def _find_rocm_smi() -> Optional[str]:
     if p:
         return p
     for cand in ("/opt/dtk/bin/rocm-smi", "/usr/bin/rocm-smi"):
+        if os.path.exists(cand) and os.access(cand, os.X_OK):
+            return cand
+    return None
+
+
+def _find_npu_smi() -> Optional[str]:
+    # Huawei Ascend npu-smi. Respect PATH first, then the CANN install
+    # conventions seen on production hosts.
+    p = shutil.which("npu-smi")
+    if p:
+        return p
+    for cand in ("/usr/local/sbin/npu-smi", "/usr/local/bin/npu-smi",
+                 "/usr/sbin/npu-smi", "/usr/bin/npu-smi"):
         if os.path.exists(cand) and os.access(cand, os.X_OK):
             return cand
     return None
@@ -165,13 +182,42 @@ def _list_rocm_occupants(rocm_smi: str) -> List[GpuOccupant]:
             for pid in pids_seen if pid > 1]
 
 
-def _scan_proc_render_fds() -> List[GpuOccupant]:
-    """Scan /proc/*/fd for open files under /dev/dri/renderD* or
-    /dev/nvidia*. Returns one occupant per PID found. No VRAM info —
-    just "this PID has the GPU device open".
+def _list_npu_occupants(npu_smi: str) -> List[GpuOccupant]:
+    """Ascend: ``npu-smi info`` lists device usage but per-process VRAM is
+    only available on newer builds. Best-effort extract PID candidates from
+    the tool output, then always cross-reference with the ``/proc/*/fd`` scan
+    for ``/dev/davinci*`` handles (the source of truth for "does this process
+    hold the NPU device open?").
+    """
+    pids_seen: set = set()
+    try:
+        proc = subprocess.run(
+            [npu_smi, "info"], capture_output=True, text=True, timeout=10,
+        )
+        for line in proc.stdout.splitlines():
+            for tok in line.split():
+                if tok.isdigit():
+                    pid = int(tok)
+                    if pid > 100 and _pid_alive(pid):
+                        pids_seen.add(pid)
+                        break
+    except (subprocess.SubprocessError, OSError):
+        pass
 
-    Used as a primary source on ROCm (where rocm-smi --showpids is flaky)
-    and as a fallback on NVIDIA when nvidia-smi is missing.
+    for occ in _scan_proc_render_fds():
+        pids_seen.add(occ.pid)
+    return [GpuOccupant(pid=pid, vram_mib=0.0, command=_proc_comm(pid),
+                        source="npu-smi+proc-fd")
+            for pid in pids_seen if pid > 1]
+
+
+def _scan_proc_render_fds() -> List[GpuOccupant]:
+    """Scan /proc/*/fd for open files under /dev/dri/renderD*, /dev/nvidia*
+    or /dev/davinci*. Returns one occupant per PID found. No VRAM info —
+    just "this PID has the device open".
+
+    Used as a primary source on ROCm/Ascend (where the SMI process tables are
+    flaky) and as a fallback on NVIDIA when nvidia-smi is missing.
     """
     out: List[GpuOccupant] = []
     proc_root = Path("/proc")
@@ -192,7 +238,12 @@ def _scan_proc_render_fds() -> List[GpuOccupant]:
                     target = os.readlink(fd)
                 except OSError:
                     continue
-                if target.startswith("/dev/dri/renderD") or target.startswith("/dev/nvidia"):
+                if (
+                    target.startswith("/dev/dri/renderD")
+                    or target.startswith("/dev/nvidia")
+                    or target.startswith("/dev/davinci")
+                    or target.startswith("/dev/hisi_hdc")
+                ):
                     out.append(GpuOccupant(
                         pid=pid, vram_mib=0.0,
                         command=_proc_comm(pid),
@@ -307,12 +358,16 @@ def preflight_gpu(
 
     nvidia = _find_nvidia_smi()
     rocm = _find_rocm_smi()
+    npu = _find_npu_smi()
     if nvidia:
         result.tool = "nvidia-smi"
         occupants = _list_nvidia_occupants(nvidia)
     elif rocm:
         result.tool = "rocm-smi"
         occupants = _list_rocm_occupants(rocm)
+    elif npu:
+        result.tool = "npu-smi"
+        occupants = _list_npu_occupants(npu)
     else:
         # Last-ditch: /proc FD scan picks up nvidia OR amd if either
         # /dev/nvidia* or /dev/dri/renderD* exists.

@@ -5,6 +5,8 @@ from metainfer.tasks.gen_infer_framework_cpp.orchestrator import gpu_preflight
 from metainfer.tasks.gen_infer_framework_cpp.orchestrator.oracles.gpu import (
     GpuSamples,
     GpuTelemetry,
+    _parse_npu_names,
+    _parse_npu_samples,
     _parse_nvidia_samples,
     _parse_rocm_names,
     _parse_rocm_samples,
@@ -115,6 +117,32 @@ class SharedHostGpuSafetyTest(unittest.TestCase):
         }
         self.assertEqual(_preferred_telemetry_backend(req), "rocm-smi")
         self.assertEqual(_expected_device_indices(req), [0, 2])
+
+
+NPU_SAMPLE = """\
+| 0       910B      | OK              | 88.5         45                 0 / 0                   |
+| 0       0         | 0000:82:00.0    | 37           0 / 0              1234 / 65536            |
+| 1       910B      | OK              | 91.0         47                 0 / 0                   |
+| 1       0         | 0000:83:00.0    | 0            0 / 0              0 / 65536               |
+"""
+
+
+class AscendNpuTelemetryTest(unittest.TestCase):
+    def test_npu_parsers(self):
+        self.assertEqual(_parse_npu_names(NPU_SAMPLE), ["910B", "910B"])
+        devices = _parse_npu_samples(NPU_SAMPLE)
+        self.assertEqual(devices[0]["utilization_gpu"], 37.0)
+        self.assertEqual(devices[0]["memory_used_mib"], 1234.0)
+        self.assertEqual(devices[1]["utilization_gpu"], 0.0)
+
+    def test_preferred_backend_for_ascend(self):
+        req = {"target_hardware": "Ascend 910B", "accelerator_backend": "CANN"}
+        self.assertEqual(_preferred_telemetry_backend(req), "npu-smi")
+        req_hygon = {
+            "target_hardware": "Hygon Z200SM",
+            "accelerator_backend": "Hygon DTK / HIP",
+        }
+        self.assertEqual(_preferred_telemetry_backend(req_hygon), "rocm-smi")
 
 
 if __name__ == "__main__":

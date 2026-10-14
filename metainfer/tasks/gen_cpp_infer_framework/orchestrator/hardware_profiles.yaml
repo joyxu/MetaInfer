@@ -80,3 +80,71 @@ profiles:
       - Reject a device whose rocminfo target is not gfx906-compatible.
       - Do not select unsupported profiler counters without first querying rocprof.
       - Do not assume matrix instructions or NVIDIA-specific async-copy features.
+
+  Ascend 910B:
+    id: ascend-910b-cann
+    status: initial-validation
+    source_notebook: notebooks/platform/ascend_910b_hardware.md
+
+    detection:
+      required_commands:
+        - npu-smi
+        - ccec
+      expected_device:
+        vendor: HUAWEI
+        marketing_name: Ascend 910B
+        device_type: NPU
+        target_id_prefix: ascend910
+
+    build:
+      build_system: cmake_ascend
+      parallel_jobs: 4
+      languages: [CXX, ASCENDC]
+      artifact: build/metainfer_cpp_server
+      cmake_cache:
+        CMAKE_CXX_STANDARD: "17"
+        ASCEND_CANN_PACKAGE_PATH: /usr/local/Ascend/ascend-toolkit/latest
+      compiler:
+        command: ccec
+        release_args: ["-O3"]
+        inspection_args: ["-g"]
+
+    runtime:
+      backend: cann
+      device_select_api: aclrtSetDevice
+      target_arch: ascend910b
+      cube_units: 24
+      vector_units: 48
+
+    operators:
+      gemm:
+        baseline: CANN aclnn / acl matmul (Cube unit)
+        custom_route: Ascend C Matmul with explicit Tiling on the Cube unit
+        do_not_assume: [MFMA, WMMA, CUDA Warp32 mapping]
+      attention:
+        route: Ascend C flash-attention style with explicit UB/L1 sizing
+        do_not_assume: [CUDA cp.async, Hopper TMA, hipBLAS]
+      reductions:
+        block_route: Ascend C WholeReduceSum / PairReduceSum within a block
+        cube_route: cube unit accumulation with L0C fragment
+      memory:
+        vector_load_types: [half, bfloat16, float, int8]
+        alignment_bytes: 32
+
+    profiling:
+      telemetry_commands: [npu-smi info]
+      profiler: msprof
+      launch_args: ["--output=./prof"]
+      artifact_globs: ["prof/*", "PROF_*", "*/mindstudio_profiler_output/*"]
+      captures:
+        kernel_stats: ["--output=./prof"]
+        task_trace: ["--output=./prof", "--task-time"]
+      clock_policy:
+        automatic_change: false
+        verify_after_change: ["npu-smi info"]
+
+    validation_rules:
+      - Reject a device whose npu-smi product name is not Ascend 910B-class.
+      - Do not assume CUDA-specific async-copy, warp-level, MFMA or WMMA primitives.
+      - Use the CANN aclnn/acl matmul path for the GEMM baseline, not hipBLAS/cuBLAS.
+

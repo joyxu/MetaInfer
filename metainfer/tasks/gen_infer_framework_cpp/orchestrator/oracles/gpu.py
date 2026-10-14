@@ -129,9 +129,15 @@ class GpuTelemetry:
         self._thread: Optional[threading.Thread] = None
         self._nvidia_smi: Optional[str] = shutil.which("nvidia-smi")
         self._rocm_smi: Optional[str] = _find_rocm_smi()
+        self._npu_smi: Optional[str] = _find_npu_smi()
         if preferred_backend == "rocm-smi":
             self._nvidia_smi = None
+            self._npu_smi = None
         elif preferred_backend == "nvidia-smi":
+            self._rocm_smi = None
+            self._npu_smi = None
+        elif preferred_backend == "npu-smi":
+            self._nvidia_smi = None
             self._rocm_smi = None
 
     def __enter__(self) -> "GpuTelemetry":
@@ -145,8 +151,13 @@ class GpuTelemetry:
                 self._samples.backend = "rocm-smi"
             else:
                 self._rocm_smi = None
+        if not self._nvidia_smi and not self._rocm_smi and self._npu_smi:
+            if self._probe_npu():
+                self._samples.backend = "npu-smi"
+            else:
+                self._npu_smi = None
 
-        if not self._nvidia_smi and not self._rocm_smi:
+        if not self._nvidia_smi and not self._rocm_smi and not self._npu_smi:
             return self
         self._stop_evt = threading.Event()
         self._thread = threading.Thread(
@@ -207,6 +218,8 @@ class GpuTelemetry:
             self._poll_nvidia()
         elif self._rocm_smi:
             self._poll_rocm()
+        elif self._npu_smi:
+            self._poll_npu()
 
     def _poll_nvidia(self) -> None:
         assert self._nvidia_smi is not None
@@ -266,6 +279,37 @@ class GpuTelemetry:
                 pass
             self._stop_evt.wait(self.poll_interval_s)
 
+    def _probe_npu(self) -> bool:
+        assert self._npu_smi is not None
+        try:
+            process = subprocess.run(
+                [self._npu_smi, "info"],
+                capture_output=True, text=True, timeout=5,
+            )
+        except (subprocess.SubprocessError, OSError):
+            return False
+        if process.returncode != 0:
+            return False
+        names = _parse_npu_names(process.stdout)
+        self._samples.device_count = len(names)
+        self._samples.gpu_name = names[0] if names else None
+        return bool(names)
+
+    def _poll_npu(self) -> None:
+        assert self._npu_smi is not None
+        command = [self._npu_smi, "info"]
+        while self._stop_evt and not self._stop_evt.is_set():
+            try:
+                process = subprocess.run(
+                    command, capture_output=True, text=True,
+                    timeout=max(2.0, self.poll_interval_s * 2),
+                )
+                if process.returncode == 0:
+                    self._record_devices(_parse_npu_samples(process.stdout))
+            except (subprocess.SubprocessError, OSError):
+                pass
+            self._stop_evt.wait(self.poll_interval_s)
+
     def _record_devices(self, devices: Dict[int, Dict[str, float]]) -> None:
         if not devices:
             return
@@ -308,6 +352,72 @@ def _find_rocm_smi() -> Optional[str]:
         if os.path.isfile(path) and os.access(path, os.X_OK):
             return path
     return None
+
+
+def _find_npu_smi() -> Optional[str]:
+    found = shutil.which("npu-smi")
+    if found:
+        return found
+    for path in ("/usr/local/sbin/npu-smi", "/usr/local/bin/npu-smi",
+                 "/usr/sbin/npu-smi", "/usr/bin/npu-smi"):
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    return None
+
+
+def _parse_npu_names(output: str) -> List[str]:
+    """Extract NPU product names from ``npu-smi info`` (name rows only)."""
+    names: List[str] = []
+    for line in output.splitlines():
+        if "|" not in line:
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if not cells:
+            continue
+        head = cells[0].split()
+        if len(head) >= 2 and head[0].isdigit() and not head[1].isdigit():
+            names.append(head[1])
+    return names
+
+
+def _parse_npu_samples(output: str) -> Dict[int, Dict[str, float]]:
+    """Parse ``npu-smi info`` chip rows → per-device telemetry.
+
+    Ascend ``npu-smi`` reports AICore utilization and HBM usage rather than
+    the NVIDIA-style ``utilization.memory``, so memory utilization is derived
+    from the reported ``used / total`` pair.
+    """
+    devices: Dict[int, Dict[str, float]] = {}
+    for line in output.splitlines():
+        if "|" not in line:
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if not cells:
+            continue
+        head = cells[0].split()
+        # Only chip rows carry live utilization: "<npu_id> <chip_id>".
+        if len(head) < 2 or not head[0].isdigit() or not head[1].isdigit():
+            continue
+        index = int(head[0])
+        values = devices.setdefault(index, {})
+        tail = (
+            cells[2:]
+            if len(cells) > 1 and re.match(r"[0-9a-fA-F]{4}:", cells[1])
+            else cells[1:]
+        )
+        for cell in tail:
+            match = re.search(r"(?<![\d./])(\d{1,3})(?![\d./])", cell)
+            if match:
+                values["utilization_gpu"] = float(match.group(1))
+                break
+        pairs = re.findall(r"(\d+)\s*/\s*(\d+)", line)
+        if pairs:
+            used = max(int(u) for u, _t in pairs)
+            total = max(int(t) for _u, t in pairs)
+            values["memory_used_mib"] = float(used)
+            if total > 0:
+                values["utilization_memory"] = round(used / total * 100, 2)
+    return {index: values for index, values in devices.items() if values}
 
 
 def _parse_rocm_names(output: str) -> List[str]:
@@ -367,6 +477,8 @@ __all__ = [
     "GpuSamples",
     "GpuTelemetry",
     "_parse_nvidia_samples",
+    "_parse_npu_names",
+    "_parse_npu_samples",
     "_parse_rocm_names",
     "_parse_rocm_samples",
 ]

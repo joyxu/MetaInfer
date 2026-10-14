@@ -208,6 +208,28 @@ def test_z200_hardware_profile_binds_system_build_and_profiler(tmp_path: Path):
     assert "do not edit build.sh" in rendered
 
 
+def test_ascend_hardware_profile_uses_cann_build(tmp_path: Path):
+    req = {"target_hardware": "Ascend 910B"}
+    selected, profile = resolve_hardware_profile(req)
+    assert selected == "Ascend 910B"
+    assert profile is not None
+    assert profile["build"]["build_system"] == "cmake_ascend"
+    assert profile["build"]["compiler"]["command"] == "ccec"
+    assert profile["profiling"]["profiler"] == "msprof"
+    materialize_hardware_binding(req, tmp_path)
+    text = (tmp_path / "build.sh").read_text(encoding="utf-8")
+    assert "SYSTEM-OWNED FILE" in text
+    assert "Ascend C compiler" in text
+    assert "ASCEND_HOME_PATH" in text
+    assert "METAINFER_ACCELERATOR_CC" in text
+    # The Ascend path must not fall back to the HIP/DTK compiler variable.
+    assert "METAINFER_HIPCC" not in text
+    env = execution_environment(req, tmp_path)
+    assert env["METAINFER_ACCELERATOR_CC"] == "ccec"
+    assert "METAINFER_HIPCC" not in env
+    assert profiler_launch_command(req) == ["msprof", "--output=./prof"]
+
+
 def test_qa_explicit_events_file(tmp_path: Path):
     cfg = GenCppInferQAConfig()
     events_file = tmp_path / "agent.events.jsonl"

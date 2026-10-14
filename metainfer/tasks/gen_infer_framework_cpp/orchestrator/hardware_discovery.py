@@ -27,10 +27,13 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 SCHEMA_VERSION = 1
 COMMAND_TIMEOUT_S = 10
 _DTK_BIN_DIRS = (Path("/opt/dtk/bin"), Path("/opt/dtk/llvm/bin"))
+_CANN_BIN_DIRS = (Path("/usr/local/Ascend/ascend-toolkit/latest/bin"),
+                  Path("/usr/local/Ascend/latest/bin"))
 _VISIBLE_DEVICE_VARS = (
     "HIP_VISIBLE_DEVICES",
     "ROCR_VISIBLE_DEVICES",
     "CUDA_VISIBLE_DEVICES",
+    "ASCEND_RT_VISIBLE_DEVICES",
 )
 
 
@@ -229,6 +232,50 @@ def parse_nvidia_smi(output: str) -> List[Dict[str, Any]]:
     return devices
 
 
+def parse_npu_smi(output: str) -> List[Dict[str, Any]]:
+    """Parse ``npu-smi info`` text into per-NPU device records.
+
+    ``npu-smi`` has no CSV/JSON output, so this parses the box-drawn table.
+    Each chip contributes a "name" row (``| <id> <name> | <health> | ...``)
+    and a "chip" row (``| <id> <chip> | <bus-id> | ...``); both are merged
+    onto the NPU index in the first column. All fields are best-effort.
+    """
+    devices: Dict[int, Dict[str, Any]] = {}
+    for line in output.splitlines():
+        if "|" not in line:
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if not cells:
+            continue
+        head = cells[0].split()
+        if not head or not head[0].isdigit():
+            continue
+        index = int(head[0])
+        device = devices.setdefault(index, {
+            "index": index, "product_name": None, "health": None,
+            "hbm_used_mib": None, "hbm_total_mib": None, "pci_bus_id": None,
+        })
+        descriptor = head[1] if len(head) > 1 else ""
+        if descriptor and not descriptor.isdigit():
+            device["product_name"] = descriptor
+            health = cells[1] if len(cells) > 1 else ""
+            if re.fullmatch(r"[A-Za-z]+", health or ""):
+                device["health"] = health
+        bus = re.search(
+            r"([0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-9a-fA-F])", line,
+        )
+        if bus and device["pci_bus_id"] is None:
+            device["pci_bus_id"] = bus.group(1)
+        pairs = re.findall(r"(\d+)\s*/\s*(\d+)", line)
+        if pairs:
+            used = max(int(u) for u, _t in pairs)
+            total = max(int(t) for _u, t in pairs)
+            if device["hbm_total_mib"] is None or total > device["hbm_total_mib"]:
+                device["hbm_total_mib"] = total
+                device["hbm_used_mib"] = used
+    return [devices[i] for i in sorted(devices)]
+
+
 def _vendor_from_text(value: str) -> Optional[str]:
     lowered = value.lower()
     if any(token in lowered for token in ("hygon", "haiguang", "chengdu haiguang", "1d94")):
@@ -237,6 +284,8 @@ def _vendor_from_text(value: str) -> Optional[str]:
         return "nvidia"
     if any(token in lowered for token in ("advanced micro devices", "amd/ati", " amd ", "1002")):
         return "amd"
+    if any(token in lowered for token in ("ascend", "davinci", "huawei", "19e5")):
+        return "ascend"
     return None
 
 
@@ -310,6 +359,10 @@ def configure_assigned_devices(
     if "nvidia" in target or "cuda" in backend:
         env["CUDA_VISIBLE_DEVICES"] = normalized
         return {"CUDA_VISIBLE_DEVICES": normalized}
+    if any(token in target for token in ("ascend", "910", "310", "npu", "davinci")) \
+            or "cann" in backend:
+        env["ASCEND_RT_VISIBLE_DEVICES"] = normalized
+        return {"ASCEND_RT_VISIBLE_DEVICES": normalized}
     env["HIP_VISIBLE_DEVICES"] = normalized
     env["ROCR_VISIBLE_DEVICES"] = normalized
     return {
@@ -369,15 +422,27 @@ def discover_hardware_profile(req: Optional[Mapping[str, Any]] = None) -> Dict[s
         if result["returncode"] == 0:
             nvidia_devices = parse_nvidia_smi(result["stdout"])
 
+    npu_devices: List[Dict[str, Any]] = []
+    npu_smi = _find_tool("npu-smi", extra_dirs=_CANN_BIN_DIRS)
+    if npu_smi:
+        command = [npu_smi, "info"]
+        result = _run_read_only(command)
+        evidence["npu_smi"] = _evidence_record(command, result)
+        if result["returncode"] == 0:
+            npu_devices = parse_npu_smi(result["stdout"])
+
     toolchain: Dict[str, Any] = {}
     tool_specs = (
-        ("hipconfig", "hipconfig", ("--full",)),
-        ("hipcc", "hipcc", ("--version",)),
-        ("clang", "clang++", ("--version",)),
-        ("cmake", "cmake", ("--version",)),
+        ("hipconfig", "hipconfig", ("--full",), _DTK_BIN_DIRS),
+        ("hipcc", "hipcc", ("--version",), _DTK_BIN_DIRS),
+        ("clang", "clang++", ("--version",), _DTK_BIN_DIRS),
+        ("cmake", "cmake", ("--version",), ()),
+        # Ascend C toolchain (CANN): the ccec/bisheng compiler front-ends.
+        ("ccec", "ccec", ("--version",), _CANN_BIN_DIRS),
+        ("bisheng", "bisheng", ("--version",), _CANN_BIN_DIRS),
     )
-    for key, tool_name, args in tool_specs:
-        tool = _find_tool(tool_name, extra_dirs=() if key == "cmake" else _DTK_BIN_DIRS)
+    for key, tool_name, args, extra_dirs in tool_specs:
+        tool = _find_tool(tool_name, extra_dirs=extra_dirs)
         if not tool:
             toolchain[key] = {"available": False, "path": None, "version": None}
             continue
@@ -399,6 +464,7 @@ def discover_hardware_profile(req: Optional[Mapping[str, Any]] = None) -> Dict[s
 
     kfd = _device_access(Path("/dev/kfd"))
     render_nodes = [_device_access(path) for path in sorted(Path("/dev/dri").glob("renderD*"))]
+    davinci_nodes = [_device_access(path) for path in sorted(Path("/dev").glob("davinci*"))]
     visible_env = {name: os.environ[name] for name in _VISIBLE_DEVICE_VARS if name in os.environ}
 
     preferred_vendor = (
@@ -410,6 +476,7 @@ def discover_hardware_profile(req: Optional[Mapping[str, Any]] = None) -> Dict[s
         rocm_smi_data,
         rocminfo_data,
         nvidia_devices,
+        npu_devices,
         preferred_vendor=preferred_vendor,
     )
     vendor_pci_count = len([
@@ -421,9 +488,13 @@ def discover_hardware_profile(req: Optional[Mapping[str, Any]] = None) -> Dict[s
         identified_counts.append(len(rocm_smi_data["devices"]))
     if vendor_family == "nvidia":
         identified_counts.append(len(nvidia_devices))
+    if vendor_family == "ascend":
+        identified_counts.append(len(npu_devices))
     physical_device_count = max(identified_counts)
     if physical_device_count == 0:
-        physical_device_count = max(len(rocminfo_data["agents"]), len(render_nodes))
+        physical_device_count = max(
+            len(rocminfo_data["agents"]), len(render_nodes), len(npu_devices),
+        )
     visibility_limit = _visible_device_count(visible_env, vendor_family)
     detected_count = (
         min(physical_device_count, visibility_limit)
@@ -431,12 +502,16 @@ def discover_hardware_profile(req: Optional[Mapping[str, Any]] = None) -> Dict[s
         else physical_device_count
     )
     dtk_root = Path("/opt/dtk")
+    cann_root = Path("/usr/local/Ascend/ascend-toolkit/latest")
     sdk = {
         "dtk_root": str(dtk_root),
         "exists": dtk_root.exists(),
         "is_symlink": dtk_root.is_symlink(),
         "symlink_target": _readlink_text(dtk_root),
         "resolved_path": str(dtk_root.resolve()) if dtk_root.exists() else None,
+        "cann_root": str(cann_root),
+        "cann_exists": cann_root.exists(),
+        "cann_resolved_path": str(cann_root.resolve()) if cann_root.exists() else None,
     }
     profile: Dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
@@ -461,8 +536,13 @@ def discover_hardware_profile(req: Optional[Mapping[str, Any]] = None) -> Dict[s
             "smi_devices": rocm_smi_data["devices"],
             "runtime_agents": rocminfo_data["agents"],
             "nvidia_devices": nvidia_devices,
+            "npu_devices": npu_devices,
             "hip_architectures": rocminfo_data["architectures"],
-            "driver_version": rocm_smi_data["driver_version"] or _first_driver(nvidia_devices),
+            "driver_version": (
+                rocm_smi_data["driver_version"]
+                or _first_driver(nvidia_devices)
+                or _first_driver(npu_devices)
+            ),
         },
         "toolchain": toolchain,
         "sdk": sdk,
@@ -470,6 +550,7 @@ def discover_hardware_profile(req: Optional[Mapping[str, Any]] = None) -> Dict[s
         "permissions": {
             "kfd": kfd,
             "render_nodes": render_nodes,
+            "davinci_nodes": davinci_nodes,
         },
         "evidence": evidence,
     }
@@ -497,6 +578,7 @@ def _detect_vendor(
     rocm: Mapping[str, Any],
     rocminfo: Mapping[str, Any],
     nvidia: Sequence[Mapping[str, Any]],
+    npu: Sequence[Mapping[str, Any]] = (),
     *,
     preferred_vendor: Optional[str] = None,
 ) -> Optional[str]:
@@ -511,6 +593,8 @@ def _detect_vendor(
         candidates.add(runtime_vendor)
     if nvidia:
         candidates.add("nvidia")
+    if npu:
+        candidates.add("ascend")
     if preferred_vendor in candidates:
         return preferred_vendor
     if len(candidates) == 1:
@@ -527,6 +611,8 @@ def _visible_device_count(
         order = ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES")
     elif vendor_family == "nvidia":
         order = ("CUDA_VISIBLE_DEVICES",)
+    elif vendor_family == "ascend":
+        order = ("ASCEND_RT_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES")
     else:
         order = _VISIBLE_DEVICE_VARS
     for name in order:
@@ -589,7 +675,7 @@ def validate_hardware_selection(profile: Mapping[str, Any]) -> Dict[str, Any]:
     ]
     secondary_names = [
         str(device.get("product_name") or "")
-        for key in ("smi_devices", "nvidia_devices")
+        for key in ("smi_devices", "nvidia_devices", "npu_devices")
         for device in detected.get(key) or []
     ]
     model_token = _target_model_token(target)
@@ -630,6 +716,16 @@ def validate_hardware_selection(profile: Mapping[str, Any]) -> Dict[str, Any]:
         ]
         if inaccessible:
             blockers.append(f"GPU render nodes are inaccessible: {inaccessible}.")
+    elif actual_vendor == "ascend":
+        davinci_nodes = permissions.get("davinci_nodes") or []
+        if not davinci_nodes:
+            blockers.append("No Ascend device nodes are visible under /dev/davinci*.")
+        inaccessible = [
+            node.get("path") for node in davinci_nodes
+            if not (node.get("readable") and node.get("writable"))
+        ]
+        if inaccessible:
+            blockers.append(f"Ascend device nodes are inaccessible: {inaccessible}.")
 
     toolchain = profile.get("toolchain")
     if isinstance(toolchain, Mapping):
@@ -640,6 +736,15 @@ def validate_hardware_selection(profile: Mapping[str, Any]) -> Dict[str, Any]:
             blockers.append("hipcc is not available for the selected HIP/DTK backend.")
         if requires_hip and not (detected.get("hip_architectures") or []):
             blockers.append("rocminfo did not report a HIP compiler architecture.")
+        requires_cann = "cann" in backend.lower() or "ascend" in backend.lower()
+        has_ascend_cc = (
+            (toolchain.get("ccec") or {}).get("available")
+            or (toolchain.get("bisheng") or {}).get("available")
+        )
+        if requires_cann and not has_ascend_cc:
+            blockers.append(
+                "ccec/bisheng is not available for the selected CANN/Ascend backend."
+            )
 
     if blockers:
         status = "mismatch"
@@ -667,6 +772,9 @@ def _expected_vendor(target: str, backend: str) -> Optional[str]:
         return "nvidia"
     if any(token in value for token in ("amd", "mi300")):
         return "amd"
+    if any(token in value for token in
+           ("ascend", "davinci", "npu", "cann", "910", "310")):
+        return "ascend"
     return None
 
 
@@ -676,13 +784,16 @@ def _expected_backend_vendor(backend: str) -> Optional[str]:
         return "hygon"
     if "cuda" in value:
         return "nvidia"
+    if "cann" in value or "ascend" in value:
+        return "ascend"
     # Generic HIP/ROCm and LibTorch APIs can target more than one vendor.
     return None
 
 
 def _target_model_token(target: str) -> Optional[str]:
     normalized = _normalize_model(target)
-    for token in ("k100ai", "bw1000", "z200sm", "z200", "z100sm", "h100", "a100", "mi300"):
+    for token in ("k100ai", "bw1000", "z200sm", "z200", "z100sm", "h100", "a100",
+                  "mi300", "ascend910", "910b", "910b4", "910c", "310p"):
         if token in normalized:
             return token
     return None
@@ -710,6 +821,7 @@ def prompt_hardware_summary(profile: Mapping[str, Any]) -> Dict[str, Any]:
         "smi_devices": detected.get("smi_devices"),
         "runtime_agents": detected.get("runtime_agents"),
         "nvidia_devices": detected.get("nvidia_devices"),
+        "npu_devices": detected.get("npu_devices"),
         "hip_architectures": detected.get("hip_architectures"),
         "driver_version": detected.get("driver_version"),
         "toolchain": toolchain,
@@ -720,6 +832,7 @@ def prompt_hardware_summary(profile: Mapping[str, Any]) -> Dict[str, Any]:
             for key in ("path", "exists", "readable", "writable", "mode")
         },
         "render_nodes": permissions.get("render_nodes"),
+        "davinci_nodes": permissions.get("davinci_nodes"),
         "validation": profile.get("validation"),
     }
 
@@ -739,6 +852,7 @@ __all__ = [
     "normalize_assigned_devices",
     "parse_lspci",
     "parse_nvidia_smi",
+    "parse_npu_smi",
     "parse_rocm_smi",
     "parse_rocminfo",
     "prompt_hardware_summary",

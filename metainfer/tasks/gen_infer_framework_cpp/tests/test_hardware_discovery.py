@@ -6,6 +6,7 @@ from metainfer.tasks.gen_infer_framework_cpp.orchestrator.hardware_discovery imp
     _visible_device_count,
     configure_assigned_devices,
     parse_lspci,
+    parse_npu_smi,
     parse_nvidia_smi,
     parse_rocm_smi,
     parse_rocminfo,
@@ -182,6 +183,104 @@ class HardwareParserTest(unittest.TestCase):
             write_hardware_profile(path, {"schema_version": 1})
             self.assertIn('"schema_version": 1', path.read_text(encoding="utf-8"))
             self.assertFalse(path.with_suffix(".json.tmp").exists())
+
+
+NPU_SMI = """\
++------------------------------------------------------------------------------------------------+
+| npu-smi 23.0.3                   Version: 23.0.3                                               |
++-------------------+-----------------+--------------------------------------------------------+
+| NPU     Name      | Health          | Power(W)     Temp(C)           Hugepages-Usage(page)   |
+| Chip    Device    | Bus-Id          | AICore(%)    Memory-Usage(MB)   HBM-Usage(MB)           |
++===================+=================+========================================================+
+| 0       910B      | OK              | 88.5         45                 0 / 0                   |
+| 0       0         | 0000:82:00.0    | 0            0 / 0              1234 / 65536            |
++===================+=================+========================================================+
+"""
+
+
+class AscendNpuTest(unittest.TestCase):
+    def test_parse_npu_smi(self):
+        devices = parse_npu_smi(NPU_SMI)
+        self.assertEqual(len(devices), 1)
+        device = devices[0]
+        self.assertEqual(device["index"], 0)
+        self.assertEqual(device["product_name"], "910B")
+        self.assertEqual(device["health"], "OK")
+        self.assertEqual(device["pci_bus_id"], "0000:82:00.0")
+        self.assertEqual(device["hbm_total_mib"], 65536)
+        self.assertEqual(device["hbm_used_mib"], 1234)
+
+    def test_assigned_devices_for_ascend(self):
+        env = {"ASCEND_RT_VISIBLE_DEVICES": "7"}
+        applied = configure_assigned_devices(
+            {
+                "assigned_devices": "0,1",
+                "target_hardware": "Ascend 910B",
+                "accelerator_backend": "CANN",
+            },
+            env,
+        )
+        self.assertEqual(applied["ASCEND_RT_VISIBLE_DEVICES"], "0,1")
+        self.assertEqual(env["ASCEND_RT_VISIBLE_DEVICES"], "0,1")
+
+    def test_validate_ascend_profile_runnable(self):
+        profile = {
+            "requested": {
+                "target_hardware": "Ascend 910B",
+                "accelerator_backend": "CANN",
+            },
+            "detected": {
+                "vendor_family": "ascend",
+                "device_count": 1,
+                "pci_devices": [],
+                "smi_devices": [],
+                "nvidia_devices": [],
+                "npu_devices": parse_npu_smi(NPU_SMI),
+            },
+            "permissions": {
+                "kfd": {},
+                "render_nodes": [],
+                "davinci_nodes": [
+                    {"path": "/dev/davinci0", "readable": True, "writable": True},
+                ],
+            },
+            "toolchain": {"cmake": {"available": True}, "ccec": {"available": True}},
+        }
+        validation = validate_hardware_selection(profile)
+        self.assertTrue(validation["runnable"])
+        self.assertFalse(validation["blockers"])
+
+    def test_missing_davinci_nodes_and_ccec_are_blockers(self):
+        profile = {
+            "requested": {
+                "target_hardware": "Ascend 910B",
+                "accelerator_backend": "CANN",
+            },
+            "detected": {
+                "vendor_family": "ascend",
+                "device_count": 1,
+                "pci_devices": [],
+                "smi_devices": [],
+                "nvidia_devices": [],
+                "npu_devices": [],
+            },
+            "permissions": {"kfd": {}, "render_nodes": [], "davinci_nodes": []},
+            "toolchain": {"cmake": {"available": True}, "ccec": {"available": False}},
+        }
+        validation = validate_hardware_selection(profile)
+        self.assertFalse(validation["runnable"])
+        self.assertTrue(any("davinci" in item for item in validation["blockers"]))
+        self.assertTrue(any("ccec" in item for item in validation["blockers"]))
+
+    def test_visible_device_count_ascend(self):
+        self.assertEqual(
+            _visible_device_count({"ASCEND_RT_VISIBLE_DEVICES": "0,1,2"}, "ascend"),
+            3,
+        )
+        self.assertEqual(
+            _visible_device_count({"ASCEND_RT_VISIBLE_DEVICES": "-1"}, "ascend"),
+            0,
+        )
 
 
 if __name__ == "__main__":
