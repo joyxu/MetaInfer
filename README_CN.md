@@ -149,6 +149,34 @@ pi 后端会把 orchestrator 的 `effort` 旋钮映射到 pi 的 `--thinking` �
 （`low` / `medium` / `high` / `max`）。会话续接使用 `--session <id> --continue`；
 session id 从 pi 流首的 `session` 事件中捕获，供后续轮次续接。
 
+#### opencode 后端
+
+如果使用 [opencode](https://opencode.ai) 后端，需要先在本机安装 opencode
+编码代理 CLI 并配置好 provider。MetaInfer 不会保存或传递 API key；它只调用
+`opencode run --format json`，复用你本机已有的 opencode 配置和环境变量
+（各 provider 的 API key 等）。
+
+```bash
+npm i -g opencode-ai
+opencode auth login   # 确认已配置某个 provider
+```
+
+然后用 opencode 后端启动 MetaInfer：
+
+```bash
+METAINFER_AGENT_BACKEND=opencode ./serve.py
+```
+
+如果 opencode 二进制不叫 `opencode`，或者不在 `PATH` 里，可以显式指定：
+
+```bash
+METAINFER_AGENT_BACKEND=opencode METAINFER_OPENCODE_BIN=/path/to/opencode ./serve.py
+```
+
+opencode 后端以 `--auto` 运行（非交互自动批准权限），并把 orchestrator 的
+`effort` 旋钮映射到 opencode 的 `--variant` 等级。会话续接使用 `--session <id>`；
+session id 从 opencode JSON 事件流顶层的 `sessionID` 捕获，供后续轮次续接。
+
 ### 第二步，安装MetaInfer
 ```bash
 git clone https://github.com/MetaInfer/MetaInfer.git

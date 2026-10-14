@@ -33,7 +33,7 @@ from typing import Any, Dict, List, Literal, Optional
 # Exit codes / signals that indicate infrastructure rather than logic failure.
 # 124 = timeout (coreutils convention), 137 = SIGKILL (128+9), 143 = SIGTERM (128+15).
 _INFRA_EXIT_CODES = {124, 137, 143}
-AgentBackend = Literal["claude", "codex", "pi"]
+AgentBackend = Literal["claude", "codex", "pi", "opencode"]
 
 
 # Claude Code "effort" levels map onto pi's ``--thinking`` levels 1:1 for
@@ -41,6 +41,19 @@ AgentBackend = Literal["claude", "codex", "pi"]
 # ``off`` / ``minimal`` / ``xhigh`` but those have no Claude equivalent, so
 # we pass the value through unchanged and let pi validate it.
 _PI_THINKING_ALIASES = {
+    "low": "low",
+    "medium": "medium",
+    "high": "high",
+    "max": "max",
+}
+
+
+# opencode's ``--variant`` is a provider-specific reasoning-effort knob
+# (documented examples: high / max / minimal). The effort levels MetaInfer
+# uses (low / medium / high / max) mostly overlap, so we map the identical
+# ones and pass anything else through unchanged — opencode validates it and
+# a provider that doesn't support variants simply ignores the flag.
+_OPENCODE_VARIANT_ALIASES = {
     "low": "low",
     "medium": "medium",
     "high": "high",
@@ -56,8 +69,11 @@ def _normalize_agent_backend(value: str) -> AgentBackend:
         return "codex"
     if v in {"pi", "pi-coding-agent", "earendil"}:
         return "pi"
+    if v in {"opencode", "open-code", "oc"}:
+        return "opencode"
     raise ValueError(
-        f"invalid agent backend {value!r}; expected 'claude', 'codex', or 'pi'"
+        f"invalid agent backend {value!r}; expected 'claude', 'codex', 'pi', "
+        "or 'opencode'"
     )
 
 
@@ -177,6 +193,7 @@ class SubAgentManager:
         claude_bin: str = "ccb",
         codex_bin: str = "codex",
         pi_bin: str = "pi",
+        opencode_bin: str = "opencode",
         agent_backend: AgentBackend = "claude",
         default_model: Optional[str] = None,
         max_concurrent: int = 4,
@@ -202,6 +219,7 @@ class SubAgentManager:
         self.claude_bin = claude_bin
         self.codex_bin = codex_bin
         self.pi_bin = pi_bin
+        self.opencode_bin = opencode_bin
         self.default_model = default_model
         self.max_concurrent = max_concurrent
         # Per-task token / cost budget (TokenBudget instance or None to
@@ -666,6 +684,8 @@ class SubAgentManager:
             return self._build_codex_command(spec)
         if self.agent_backend == "pi":
             return self._build_pi_command(spec)
+        if self.agent_backend == "opencode":
+            return self._build_opencode_command(spec)
         return self._build_claude_command(spec)
 
     def _build_claude_command(self, spec: AgentSpec) -> List[str]:
@@ -791,6 +811,48 @@ class SubAgentManager:
         cmd += list(spec.extra_args)
         return cmd
 
+    def _build_opencode_command(self, spec: AgentSpec) -> List[str]:
+        # opencode (https://opencode.ai) owns auth + provider configuration
+        # via its own config / env (e.g. OPENCODE_* / provider API keys). We
+        # invoke ``opencode run --format json`` so the orchestrator gets a
+        # line-delimited JSON event stream on stdout (captured into
+        # events.jsonl just like claude/codex/pi); the prompt is piped via
+        # stdin, which ``opencode run`` folds into the initial user message.
+        #
+        # ``opencode run`` has no ``--add-dir`` equivalent — its built-in
+        # tools can reach any path — so ``extra_add_dirs`` is a no-op here
+        # (cwd scoping via Popen is enough), kept for interface parity.
+        model = spec.model or self.default_model
+        cmd = [
+            self.opencode_bin,
+            "run",
+            "--format", "json",
+        ]
+        # Non-interactive sub-agents can't answer permission prompts, so
+        # auto-approve anything not explicitly denied. Mirrors the claude
+        # backend's bypassPermissions default.
+        if self.permission_mode == "bypassPermissions":
+            cmd += ["--auto"]
+        # Pin the working directory explicitly (belt-and-suspenders with the
+        # Popen cwd) so opencode scopes its project/tools to the iteration
+        # dir rather than guessing from the parent environment.
+        cmd += ["--dir", str(spec.workdir)]
+        if model:
+            cmd += ["--model", model]
+        # Reasoning-effort knob (provider-specific). Same role as the
+        # claude "--effort" / pi "--thinking" flags.
+        if self.effort:
+            cmd += ["--variant", _OPENCODE_VARIANT_ALIASES.get(self.effort, self.effort)]
+        # Session continuation. opencode mints its own session ids (there is
+        # no way to pin one ahead of time), so only resume is expressible:
+        # ``--session <id>`` continues the given session. A first-turn id is
+        # captured from the stream's top-level ``sessionID`` instead of being
+        # requested via a flag (spec.session_id is therefore ignored here).
+        if spec.resume_session_id:
+            cmd += ["--session", spec.resume_session_id]
+        cmd += list(spec.extra_args)
+        return cmd
+
     def _build_env(self, spec: AgentSpec) -> Dict[str, str]:
         env = dict(os.environ)
         env.update(spec.env_overrides)
@@ -806,7 +868,7 @@ class SubAgentManager:
         env["METAINFER_ROOT"] = str(_paths.root_dir())
         # Keep the agent from going interactive
         env.setdefault("DISABLE_INTERACTIVITY", "1")
-        if self.agent_backend in ("codex", "pi"):
+        if self.agent_backend in ("codex", "pi", "opencode"):
             return env
         # bypassPermissions under EUID=0 normally trips a hard exit
         # ("--dangerously-skip-permissions cannot be used with root/sudo
@@ -842,6 +904,8 @@ class SubAgentManager:
         usage: Optional[Dict[str, Any]] = None
         if self.agent_backend == "pi":
             final_text, session_id, usage = self._extract_pi_result(events)
+        elif self.agent_backend == "opencode":
+            final_text, session_id, usage = self._extract_opencode_result(events)
         else:
             for ev in reversed(events):
                 if ev.get("type") == "item.completed":
@@ -1003,6 +1067,77 @@ class SubAgentManager:
 
             if final_text and usage is not None:
                 break
+        return final_text, session_id, usage
+
+    def _extract_opencode_result(
+        self, events: List[Dict[str, Any]]
+    ) -> tuple[str, Optional[str], Optional[Dict[str, Any]]]:
+        """Parse opencode's ``run --format json`` event stream.
+
+        opencode emits line-delimited JSON, one event per line, each with a
+        top-level ``sessionID``:
+
+        * ``{"type":"step_start", "sessionID":"ses_...", "part":{...}}``
+        * ``{"type":"text", "sessionID":..., "part":{"type":"text","text":"..."}}``
+        * ``{"type":"tool_use", "part":{"type":"tool","tool":"bash",...}}``
+        * ``{"type":"step_finish", "sessionID":..., "part":{"type":"step-finish",
+              "reason":"stop"|"tool-calls",
+              "tokens":{"total":N,"input":N,"output":N,"reasoning":N,
+                        "cache":{"read":N,"write":N}}, "cost":F}}``
+
+        A single logical turn that calls tools produces MULTIPLE
+        ``step_finish`` events (one per step), so usage is the SUM across
+        them — not the last one (unlike pi, whose usage block is already
+        cumulative per message). Returns ``(final_text, session_id, usage)``
+        with ``usage`` normalized into the canonical ``result``-event shape
+        that :func:`usage_from_result_event` understands.
+        """
+        session_id: Optional[str] = None
+        text_parts: List[str] = []
+        totals = {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 0,
+        }
+        total_cost = 0.0
+        saw_finish = False
+        for ev in events:
+            if not isinstance(ev, dict):
+                continue
+            if session_id is None:
+                sid = ev.get("sessionID")
+                if isinstance(sid, str) and sid:
+                    session_id = sid
+            etype = ev.get("type")
+            part = ev.get("part")
+            if not isinstance(part, dict):
+                continue
+            if etype == "text":
+                text = part.get("text")
+                if isinstance(text, str) and text:
+                    text_parts.append(text)
+            elif etype == "step_finish":
+                tokens = part.get("tokens")
+                if not isinstance(tokens, dict):
+                    continue
+                saw_finish = True
+                cache = tokens.get("cache") if isinstance(tokens.get("cache"), dict) else {}
+                totals["input_tokens"] += int(tokens.get("input", 0) or 0)
+                totals["output_tokens"] += int(tokens.get("output", 0) or 0)
+                totals["cache_read_input_tokens"] += int(cache.get("read", 0) or 0)
+                totals["cache_creation_input_tokens"] += int(cache.get("write", 0) or 0)
+                total_cost += float(part.get("cost", 0.0) or 0.0)
+
+        final_text = "".join(text_parts)
+        usage: Optional[Dict[str, Any]] = None
+        if saw_finish:
+            usage = {
+                "type": "result",
+                "usage": dict(totals),
+                "total_cost_usd": total_cost,
+                "session_id": session_id,
+            }
         return final_text, session_id, usage
 
     def _write_status(

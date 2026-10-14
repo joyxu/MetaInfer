@@ -150,6 +150,36 @@ level (`low` / `medium` / `high` / `max`). Session continuation uses
 `--session <id> --continue`; the session id is captured from pi's leading
 `session` event so later turns can resume it.
 
+#### opencode backend
+
+Install the [opencode](https://opencode.ai) coding agent CLI and configure a
+provider before starting MetaInfer. MetaInfer does not store or pass API keys;
+it invokes `opencode run --format json` and reuses your local opencode config
+and environment variables (provider API keys, etc.).
+
+```bash
+npm i -g opencode-ai
+opencode auth login   # verify a provider is configured
+```
+
+Then start MetaInfer with the opencode backend:
+
+```bash
+METAINFER_AGENT_BACKEND=opencode ./serve.py
+```
+
+If the opencode binary is not named `opencode` or is not on `PATH`, set:
+
+```bash
+METAINFER_AGENT_BACKEND=opencode METAINFER_OPENCODE_BIN=/path/to/opencode ./serve.py
+```
+
+The opencode backend runs with `--auto` (non-interactive auto-approval) and
+maps the orchestrator's `effort` knob onto opencode's `--variant` level.
+Session continuation uses `--session <id>`; the session id is captured from
+the top-level `sessionID` on opencode's JSON event stream so later turns can
+resume it.
+
 ### Step 2: Install MetaInfer
 ```bash
 git clone https://github.com/MetaInfer/MetaInfer.git

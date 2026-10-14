@@ -176,6 +176,7 @@ def make_subagent_manager(
     claude_bin: str,
     codex_bin: Optional[str] = None,
     pi_bin: Optional[str] = None,
+    opencode_bin: Optional[str] = None,
     agent_backend: Optional[str] = None,
     model: Optional[str],
     permission_mode: str,
@@ -214,10 +215,16 @@ def make_subagent_manager(
         or os.environ.get("METAINFER_PI_BIN")
         or "pi"
     )
+    resolved_opencode_bin = (
+        opencode_bin
+        or os.environ.get("METAINFER_OPENCODE_BIN")
+        or "opencode"
+    )
     return SubAgentManager(
         claude_bin=claude_bin,
         codex_bin=resolved_codex_bin,
         pi_bin=resolved_pi_bin,
+        opencode_bin=resolved_opencode_bin,
         agent_backend=resolved_agent_backend,
         default_model=model,
         permission_mode=permission_mode,

@@ -350,3 +350,121 @@ def test_bootstrap_factory_reads_pi_env(monkeypatch):
             assert mgr.pi_bin == "/usr/local/bin/pi"
         finally:
             mgr.shutdown()
+
+
+def test_opencode_command_uses_run_json_format():
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        mgr = SubAgentManager(
+            agent_backend="opencode",
+            opencode_bin="opencode-dev",
+            default_model="cannbot/DeepSeek-V4.1-Flash",
+            effort="high",
+        )
+        cmd = mgr._build_command(_spec(tmp))
+        assert cmd[0] == "opencode-dev"
+        assert cmd[1] == "run"
+        assert "--format" in cmd
+        assert cmd[cmd.index("--format") + 1] == "json"
+        # non-interactive sub-agents auto-approve
+        assert "--auto" in cmd
+        assert "--dir" in cmd
+        assert cmd[cmd.index("--dir") + 1] == str(tmp / "work")
+        assert "--model" in cmd
+        assert "cannbot/DeepSeek-V4.1-Flash" in cmd
+        assert "--variant" in cmd
+        assert "high" in cmd
+        # a fresh run lets opencode mint its own session id
+        assert "--session" not in cmd
+
+
+def test_opencode_command_resume_threads_session():
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        mgr = SubAgentManager(agent_backend="opencode", opencode_bin="opencode-dev",
+                              default_model="cannbot/DeepSeek-V4.1-Flash")
+        cmd = mgr._build_command(_spec(tmp, resume_session_id="ses_ec7a4dfe"))
+        assert "--session" in cmd
+        assert cmd[cmd.index("--session") + 1] == "ses_ec7a4dfe"
+
+
+def test_opencode_normalize_accepts_aliases():
+    from metainfer.orchestrator.subagent_manager import _normalize_agent_backend
+    assert _normalize_agent_backend("opencode") == "opencode"
+    assert _normalize_agent_backend("OpenCode") == "opencode"
+    assert _normalize_agent_backend("open-code") == "opencode"
+    assert _normalize_agent_backend("oc") == "opencode"
+
+
+def test_materialize_opencode_jsonl_result():
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        spec = _spec(tmp)
+        # Shape captured from a real multi-step `opencode run --format json`
+        # (one tool call + final text). Usage is per-step, so it must SUM.
+        events = [
+            {"type": "step_start", "sessionID": "ses_ec7a4dfe",
+             "part": {"type": "step-start"}},
+            {"type": "tool_use", "sessionID": "ses_ec7a4dfe",
+             "part": {"type": "tool", "tool": "bash",
+                      "state": {"status": "completed", "output": "hi\r\n"}}},
+            {"type": "step_finish", "sessionID": "ses_ec7a4dfe",
+             "part": {"type": "step-finish", "reason": "tool-calls",
+                      "tokens": {"total": 15091, "input": 15043, "output": 29,
+                                 "reasoning": 19, "cache": {"write": 0, "read": 0}},
+                      "cost": 0}},
+            {"type": "step_start", "sessionID": "ses_ec7a4dfe",
+             "part": {"type": "step-start"}},
+            {"type": "text", "sessionID": "ses_ec7a4dfe",
+             "part": {"type": "text", "text": "hi"}},
+            {"type": "step_finish", "sessionID": "ses_ec7a4dfe",
+             "part": {"type": "step-finish", "reason": "stop",
+                      "tokens": {"total": 15124, "input": 772, "output": 4,
+                                 "reasoning": 12,
+                                 "cache": {"write": 0, "read": 14336}},
+                      "cost": 0.0021}},
+        ]
+        ef = spec.events_file(1)
+        ef.write_text(
+            "\n".join(json.dumps(e) for e in events) + "\n",
+            encoding="utf-8",
+        )
+        handle = AgentHandle(
+            spec=spec,
+            attempt=1,
+            process=_FakeProcess(0),  # type: ignore[arg-type]
+            started_at=time.time() - 1,
+            last_output_at=time.time(),
+        )
+        mgr = SubAgentManager(agent_backend="opencode")
+        result = mgr._materialize_result(handle, spec, 1)
+        assert result.success
+        assert result.final_text == "hi"
+        assert result.session_id == "ses_ec7a4dfe"
+        assert result.usage is not None
+        assert result.usage["usage"]["input_tokens"] == 15043 + 772
+        assert result.usage["usage"]["output_tokens"] == 29 + 4
+        assert result.usage["usage"]["cache_read_input_tokens"] == 14336
+        assert result.usage["usage"]["cache_creation_input_tokens"] == 0
+        assert result.usage["total_cost_usd"] == 0.0021
+        assert result.usage["session_id"] == "ses_ec7a4dfe"
+
+
+def test_bootstrap_factory_reads_opencode_env(monkeypatch):
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        monkeypatch.setenv("METAINFER_AGENT_BACKEND", "opencode")
+        monkeypatch.setenv("METAINFER_OPENCODE_BIN", "/usr/local/bin/opencode")
+        mgr = make_subagent_manager(
+            claude_bin="ccb",
+            model=None,
+            permission_mode="bypassPermissions",
+            effort="max",
+            extra_add_dirs=[],
+            snapshot_file=tmp / "agents.json",
+        )
+        try:
+            assert mgr.agent_backend == "opencode"
+            assert mgr.opencode_bin == "/usr/local/bin/opencode"
+        finally:
+            mgr.shutdown()
