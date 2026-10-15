@@ -4,6 +4,8 @@
 > 代码演进后请同步更新；涉及版本、容器名、具体数值的地方会标注“以实际为准”。
 > 遇到不确定的信息，先查代码/任务现场，不要凭记忆下结论。
 
+> **Ascend 迁移版见 [`WORKFLOW_ASCEND.md`](WORKFLOW_ASCEND.md)**（知识/迁移文档；控制面引擎仍为 DCU 专属）。
+
 ## 0. 这个功能是什么
 
 MetaInfer 的一个 task 插件：在一个节点（worker29，4×K500SM_AI/gfx928）上用多 Agent +

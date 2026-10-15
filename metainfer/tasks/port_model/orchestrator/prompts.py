@@ -1075,6 +1075,41 @@ When you see these:
     fast path simply doesn't target your hardware, so the only viable
     path is a correct (if slow) replacement.
 
+### 🧬 Porting to Huawei Ascend NPU (CANN / torch_npu)
+
+When the target hardware is an Ascend NPU (not NVIDIA/AMD), the failure
+modes and fallbacks differ:
+
+  - **Detect it**: ``import torch_npu`` succeeds, ``torch.npu.is_available()``
+    is True, ``npu-smi info`` lists devices, and the device string is
+    ``torch.device("npu")`` (visibility via ``ASCEND_RT_VISIBLE_DEVICES``).
+  - **CUDA-only code paths do not run on NPU**: ``torch.cuda.*``,
+    ``flash_attn`` CUDA kernels, ``vllm._C`` / ``vllm._custom_ops``,
+    cuBLAS/cuDNN calls, and GPU Triton kernels. Route them through the
+    hierarchy below, each gated behind a NEW env var
+    (e.g. ``METAINFER_OPS_USE_NPU=1``).
+  - **Preference order on Ascend** (try in this order, ADD-ONLY):
+      1. Framework's NPU backend build/flag (e.g. vLLM-Ascend, a
+         ``torch_npu``-aware wheel) — framework-maintained, preferred.
+      2. ``torch_npu`` fused ops — ``npu_rms_norm``, ``npu_add_rms_norm``,
+         ``npu_swiglu``, ``npu_rotary_mul``, ``npu_fusion_attention`` /
+         paged attention. Probe with ``hasattr(torch_npu, ...)`` first.
+      3. CANN ``aclnn`` operators.
+      4. Ascend C custom operator (CANN op project) for hot kernels.
+      5. Pure PyTorch reference (strategy #3 above), gated — last resort.
+  - **Distributed**: replace NCCL/RCCL with **HCCL** (``torch.distributed``
+    ``hccl`` backend). The logical sharding rules (column/row parallel)
+    are unchanged.
+  - **Precision**: same rules as GPU (RMSNorm fp32 internal, bf16/fp16
+    matmuls). Do NOT claim pure-FP32 GEMM — Ascend Cube uses fp16/bf16
+    input with fp32 accumulation.
+  - **Do NOT assume CUDA semantics** carry over (warp, stream priority,
+    graph-capture details); Ascend is a Cube/Vector/Scalar architecture,
+    not SIMT.
+  - **Reference knowledge**: the ``gen-infer-framework-cpp`` and
+    ``opt_GEMM_kernel`` tasks carry Ascend 910B / CANN notebooks
+    (torch_npu routing, Ascend C, msprof) usable as a cross-reference.
+
 ### 🎯 Dump-driven bisection (when launch succeeds but output is wrong)
 
 When the framework boots and produces tokens but the 3-prompt batch is
