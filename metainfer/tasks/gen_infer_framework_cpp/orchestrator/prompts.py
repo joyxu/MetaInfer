@@ -103,6 +103,25 @@ _CPP_PHASE_NOTEBOOKS = {
 }
 
 
+# HIP/DTK-specific notes swap for their CANN/Ascend counterparts when the task
+# targets Ascend hardware. Keys are the ROCm/HIP documents; values are the
+# CANN/Ascend documents that replace them.
+_ASCEND_NOTEBOOK_SWAPS = {
+    "03_operators/05_hip_blas_backend.md":
+        "03_operators/06_cann_ascend_backend.md",
+    "01_framework_design/10_cmake_dtk_toolchain.md":
+        "01_framework_design/11_cmake_cann_toolchain.md",
+    "04_parallel_strategies/04_rccl_collectives.md":
+        "04_parallel_strategies/05_hccl_collectives.md",
+    "06_profiling/02_roctx_rocprof.md":
+        "06_profiling/04_msprof.md",
+    "07_improvementPlan/04_hip_operator_optimization.md":
+        "07_improvementPlan/10_cann_operator_optimization.md",
+    "07_improvementPlan/05_tensor_parallel_rccl.md":
+        "07_improvementPlan/11_tensor_parallel_hccl.md",
+}
+
+
 def _notebooks_hint(req: Dict[str, Any], phase: str) -> str:
     """Return deterministic C++ routing while preserving Python behavior."""
     if not is_cpp_framework_task(req.get("task_type", "")):
@@ -199,7 +218,8 @@ def _notebooks_hint(req: Dict[str, Any], phase: str) -> str:
         )
     backend = str(req.get("accelerator_backend") or "").lower()
     hardware = str(req.get("target_hardware") or "").lower()
-    if any(token in f"{backend} {hardware}" for token in ("hip", "dtk", "hygon", "amd")):
+    hw_tokens = f"{backend} {hardware}"
+    if any(token in hw_tokens for token in ("hip", "dtk", "hygon", "amd")):
         components.extend([
             "03_operators/05_hip_blas_backend.md",
             "01_framework_design/09_hardware_discovery.md",
@@ -210,6 +230,23 @@ def _notebooks_hint(req: Dict[str, Any], phase: str) -> str:
             components.append(
                 "07_improvementPlan/04_hip_operator_optimization.md"
             )
+    if any(token in hw_tokens for token in ("ascend", "cann", "npu", "910", "davinci")):
+        components.extend([
+            "03_operators/06_cann_ascend_backend.md",
+            "01_framework_design/09_hardware_discovery.md",
+            "01_framework_design/11_cmake_cann_toolchain.md",
+            "06_profiling/04_msprof.md",
+        ])
+        if phase == "plan":
+            components.append(
+                "07_improvementPlan/10_cann_operator_optimization.md"
+            )
+        # Swap HIP/DTK-specific notes (injected by the phase or feature routes
+        # above) for their CANN/Ascend counterparts.
+        required = [_ASCEND_NOTEBOOK_SWAPS.get(path, path) for path in required]
+        components = [
+            _ASCEND_NOTEBOOK_SWAPS.get(path, path) for path in components
+        ]
 
     # Preserve order while preventing phase + feature duplicates.
     required = list(dict.fromkeys(required))

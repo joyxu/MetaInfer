@@ -48,6 +48,13 @@ shape-specific bandwidth/compute techniques, read `14_bandwith_opt.md`. It
 distinguishes production dispatches from experiments and records the evidence
 source for each technique.
 
+For Huawei Ascend 910B / CANN, read `15_ascend910b_hardware_ISA.md` (Ascend C
+Cube/Vector/Scalar model, memory hierarchy, mixed-precision Cube matmul,
+DataCopy alignment), `16_ascend_c_gemm_opt.md` (Ascend C GEMM optimization
+routes and fallback discipline), and `17_ascend_msprof.md` (msprof profiling
+route). These are `initial-validation` notes grounded in public CANN / Ascend C
+materials; verify against the target CANN version and hardware before dispatch.
+
 ## How agents must use this knowledge base
 
 These notes are historical evidence, constraints, and candidate hypotheses.

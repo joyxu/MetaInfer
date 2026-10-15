@@ -5,7 +5,8 @@ Profiling只在正确性通过后用于定位瓶颈。Contract为
 
 1. `01_native_trace.md`：框架内部Region、Artifact和优化闭环；
 2. `02_roctx_rocprof.md`：HIP/DTK平台Range与外部Profiler；
-3. `03_gpu_event_benchmark.md`：算子/Step的设备时间和统计方法。
+3. `03_gpu_event_benchmark.md`：算子/Step的设备时间和统计方法；
+4. `04_msprof.md`：Ascend/CANN平台Range与msprof外部Profiler。
 
 ## 原则
 
