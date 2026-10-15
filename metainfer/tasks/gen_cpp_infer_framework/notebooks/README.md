@@ -4,7 +4,10 @@ This task-owned knowledge base covers the Qwen3-8B GGUF C++ inference path
 from hardware constraints through OpenAI-compatible HTTP serving. The
 single-Z200 baseline supports F16 or Q8_0 weights; the Tensor Parallel baseline
 currently requires non-quantized F16 GGUF matrices and reserves quantized TP for
-a later large-model extension. `routing.yaml` is the machine-readable source of truth
+a later large-model extension. An alternative **Ascend 910B (CANN/Ascend C)**
+hardware target is documented as `initial-validation`: it fixes the operator
+boundary and platform constraints but does not ship a verified reference kernel.
+`routing.yaml` is the machine-readable source of truth
 for which documents each agent role must read.
 
 Do not infer precedence from directory or alphabetical order. The orchestrator
@@ -23,9 +26,11 @@ validation rules remain in force.
 | Blueprint | `reference/implementation_blueprint.md` | Integrated module ownership, interface boundaries, data flow, capability branches, and completion definition. |
 | Implementation | `reference/implementation_sequence.md` | Layer-by-layer B-phase implementation order, shape/state ledger, Tick transaction, cleanup, and bounded checks derived from verified candidate 008. |
 | Platform | `platform/z200_hardware.md` | Z200 hardware, HIP environment, memory, Wave64, profiling, and launch constraints. |
+| Platform | `platform/ascend_910b_hardware.md` | Ascend 910B NPU, Cube/Vector/Scalar model, tiling, DataCopy alignment, msprof, and launch constraints. |
 | Model | `model/qwen3/forward_graph.md` | Qwen3 forward graph and model-specific computation order. |
 | Model | `model/qwen3/qwen3_8b_contract.md` | Fixed config, independent weights, KV cache, prefill/decode, and validation. |
 | Backend | `backend/z200/qwen3_operator_contract.md` | HIP calls, Q8_0 dequantization, hipBLAS GEMM, layouts, and workspaces. |
+| Backend | `backend/ascend/qwen3_operator_contract.md` | CANN/aclnn + Ascend C operator boundary, mixed-precision dtype flow, layouts, and workspaces (initial-validation). |
 | Format | `formats/gguf/qwen3_loader.md` | GGUF parsing, fixed-config validation, device ownership, and tokenizer metadata. |
 | Runtime | `runtime/single_sequence_runtime.md` | Buffers, RoPE/KV state, prefill/decode, sampler, and generation state machine. |
 | Runtime | `runtime/paged_kv_cache.md` | Physical KV blocks, sequence block tables, transactional capacity, paged attention, and lifecycle tests. |

@@ -13,6 +13,12 @@ documents:
   z200-hardware:
     path: platform/z200_hardware.md
     summary: Z200 topology, gfx906 HIP constraints, memory, profiling, and tuning.
+  ascend-910b-hardware:
+    path: platform/ascend_910b_hardware.md
+    summary: Ascend 910B NPU topology, Cube/Vector/Scalar model, tiling, DataCopy alignment, msprof, and tuning.
+  ascend-operator-contract:
+    path: backend/ascend/qwen3_operator_contract.md
+    summary: CANN/aclnn + Ascend C operator boundary, mixed-precision dtype flow, layouts, workspaces, and prefill/decode call order.
   qwen3-forward:
     path: model/qwen3/forward_graph.md
     summary: Qwen3 model graph, tensor shapes, attention, and KV-cache expectations.
@@ -159,6 +165,22 @@ requirement_routes:
       reviewer:
         optional: [z200-hardware]
 
+  - id: ascend-910b
+    field: target_hardware
+    values: [Ascend 910B]
+    add:
+      planner:
+        required: [ascend-operator-contract]
+        optional: [ascend-910b-hardware]
+      implementer:
+        optional: [ascend-910b-hardware]
+      reviewer:
+        optional: [ascend-910b-hardware]
+      perf_tester:
+        required: [ascend-910b-hardware, ascend-operator-contract]
+      perf_planner:
+        required: [ascend-910b-hardware, ascend-operator-contract]
+
 context_routes:
   - id: build-or-link
     roles: [planner, implementer, reviewer, debugger, failure_retrospective]
@@ -184,6 +206,11 @@ context_routes:
     roles: [planner, implementer, reviewer, debugger, perf_planner, failure_retrospective]
     match_any: [logits, q8_0, dequant, hipblas, rmsnorm, rope, attention, swiglu, argmax, nan]
     required: [capability-checklists, z200-operator-contract, z200-numeric-tests, z200-kernel-reference]
+
+  - id: ascend-build-or-numeric
+    roles: [planner, implementer, reviewer, debugger, perf_planner, failure_retrospective]
+    match_any: [ccec, bisheng, msopgen, ascendc, ascend c, cann, aclnn, npu-smi, msprof, hccl, ub, cube, tiling]
+    required: [ascend-910b-hardware, ascend-operator-contract]
 
   - id: concurrency
     roles: [planner, implementer, reviewer, debugger, perf_planner, failure_retrospective]
