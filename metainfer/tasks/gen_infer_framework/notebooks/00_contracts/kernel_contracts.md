@@ -12,6 +12,7 @@
    - NVIDIA GPU → vLLM C++ 扩展 kernel（`vllm._custom_ops` / `vllm._C`）
    - AMD GPU (ROCm) → vLLM HIP 移植版（如可用），否则 RCCL fallback
    - 海光 DCU → 平台适配 kernel（CUDA 兼容层 + 自研 HIP kernel），vLLM C++ 扩展在 DCU 上不可直接使用
+   - 华为昇腾 NPU → `torch_npu` 融合算子 / vLLM-Ascend kernel（见 `ascend_platform_contract.md`），vLLM CUDA C++ 扩展在 NPU 上不可直接使用
 3. **通用规则**：生产环境必须使用当前平台可用的最优优化 kernel。纯 PyTorch 逐元素实现仅在确认所有优化 kernel 均不可用时作为最后手段，且必须记录为已知性能差距（~6x 性能损失），同时在 `phase_report/` 中标记 `PLATFORM_FALLBACK`。
 对应 kernel_replacement_plan.md Stage 1-7。
 
@@ -124,4 +125,4 @@ kc_flat.index_copy_(0, self._slot_mapping_decode, k_write)
 - **FM-004**: CosSinCache 格式 — shape `[max_pos, head_size]` 非 `[2*head_size]`
 - **FM-007**: RoPE Neox vs GPT-J — Qwen3 必须 `is_neox=True`
 - **FM-008**: paged KV block_size — 必须 ≥256 (flash_attn 硬性要求)
-- **KERNEL-001**: 生产环境使用当前平台可用的最优优化 kernel。NVIDIA 平台即 vLLM C++ 扩展，DCU 平台即 HIP 适配 kernel。纯 PyTorch 实现仅在所有优化 kernel 均不可用时作为最后手段，且必须在 `phase_report/` 中标记 `PLATFORM_FALLBACK`
+- **KERNEL-001**: 生产环境使用当前平台可用的最优优化 kernel。NVIDIA 平台即 vLLM C++ 扩展，DCU 平台即 HIP 适配 kernel，昇腾平台即 torch_npu / vLLM-Ascend 算子。纯 PyTorch 实现仅在所有优化 kernel 均不可用时作为最后手段，且必须在 `phase_report/` 中标记 `PLATFORM_FALLBACK`

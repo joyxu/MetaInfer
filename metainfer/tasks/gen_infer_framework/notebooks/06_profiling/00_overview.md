@@ -7,6 +7,8 @@
 1. [`01_pytorch_profiler.md`](01_pytorch_profiler.md) —— 集成指南、完整示例、常见坑
 2. [`../00_contracts/profiling_contracts.md`](../00_contracts/profiling_contracts.md) —— 接口契约（环境变量、命名、生命周期）
 
+3. [`02_ascend_msprof.md`](02_ascend_msprof.md) — 昇腾 NPU profiling（torch_npu profiler + msprof）
+
 ## TL;DR
 
 每次迭代产出的推理框架 **必须** 在 server 启动路径中：

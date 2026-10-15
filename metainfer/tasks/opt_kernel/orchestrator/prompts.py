@@ -31,6 +31,9 @@ if command -v rocm-smi >/dev/null; then
 elif command -v nvidia-smi >/dev/null; then
     echo "=== NVIDIA platform ==="
     nvidia-smi --query-gpu=name,compute_cap --format=csv,noheader
+elif command -v npu-smi >/dev/null; then
+    echo "=== Ascend NPU platform ==="
+    npu-smi info 2>/dev/null | head -20
 else
     echo "=== No GPU tool found ==="
     lspci | grep -i -E 'vga|3d|display|accelerator' || echo "unknown"
@@ -40,8 +43,10 @@ fi
 echo "=== Toolchain ==="
 which hipcc 2>/dev/null || echo "no hipcc"
 which nvcc 2>/dev/null || echo "no nvcc"
+which ccec 2>/dev/null || which bisheng 2>/dev/null || echo "no ccec/bisheng"
 python3 -c "import triton; print('Triton', triton.__version__)" 2>/dev/null || echo "no Triton"
 python3 -c "import torch; print('PyTorch', torch.__version__, 'CUDA', torch.version.cuda)" 2>/dev/null || echo "no PyTorch"
+python3 -c "import torch_npu; print('torch_npu', torch_npu.__version__)" 2>/dev/null || echo "no torch_npu"
 ```
 
 Rules:
@@ -51,8 +56,10 @@ Rules:
    ACTUAL hardware, but note the discrepancy in plan.md. The requirements field is
    a user aspiration; the real hardware is the build target.
 4. **Use the toolchain that actually exists**: if `hipcc` is present, write HIP
-   kernels. If `nvcc` is present, write CUDA kernels. If Triton is available,
-   prefer Triton for portability. Never assume a toolchain that isn't installed.
+   kernels. If `nvcc` is present, write CUDA kernels. If `ccec`/`bisheng` (CANN)
+   is present, write Ascend C kernels (or use `torch_npu` / `aclnn` operators).
+   If Triton is available, prefer Triton for portability. Never assume a
+   toolchain that isn't installed.
 5. **Verify after compilation**: run a trivial smoke test (allocate, copy, launch a
    tiny kernel) to confirm the runtime works before attempting the full kernel."""
 
