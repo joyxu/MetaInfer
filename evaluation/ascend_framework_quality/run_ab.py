@@ -109,6 +109,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--candidate-name", default="ascend-kb")
     parser.add_argument("--candidate-launch")
     parser.add_argument("--candidate-endpoint", default="http://127.0.0.1:8000")
+    parser.add_argument("--reference-name", default="vllm-ascend",
+                        help="Reference name (e.g. vLLM-Ascend)")
+    parser.add_argument("--reference-launch",
+                        help="Launch command for the reference (e.g. vLLM-Ascend)")
+    parser.add_argument("--reference-endpoint",
+                        help="Endpoint of an already-running reference server")
+    parser.add_argument("--min-ratio", type=float, default=0.5,
+                        help="Minimum framework/reference throughput ratio")
     parser.add_argument("--model", default="qwen3")
     parser.add_argument("--prompts",
                         default=str(Path(__file__).with_name("prompts.json")))
@@ -146,7 +154,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     (out_dir / "candidate_result.json").write_text(
         json.dumps(cand, indent=2, ensure_ascii=False), encoding="utf-8")
 
-    result = cmp.compare(base, cand)
+    reference = None
+    if args.reference_launch or args.reference_endpoint:
+        reference = _run_one(args, "reference",
+                             args.reference_endpoint or "http://127.0.0.1:8000",
+                             args.reference_launch, prompts)
+        (out_dir / "reference_result.json").write_text(
+            json.dumps(reference, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    result = cmp.compare(base, cand, reference=reference, min_ratio=args.min_ratio)
     (out_dir / "comparison.json").write_text(
         json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
     (out_dir / "comparison.md").write_text(cmp.render_markdown(result),

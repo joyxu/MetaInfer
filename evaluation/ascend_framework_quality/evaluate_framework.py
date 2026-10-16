@@ -42,6 +42,7 @@ harness/self-test error).
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import json
 import os
 import re
@@ -289,11 +290,90 @@ def _p50(values: List[float]) -> Optional[float]:
     return round(statistics.median(values), 2) if values else None
 
 
+def _pct(sorted_values: List[float], q: float) -> float:
+    if not sorted_values:
+        return 0.0
+    if len(sorted_values) == 1:
+        return sorted_values[0]
+    idx = q / 100.0 * (len(sorted_values) - 1)
+    lo = int(idx)
+    hi = min(lo + 1, len(sorted_values) - 1)
+    frac = idx - lo
+    return sorted_values[lo] * (1 - frac) + sorted_values[hi] * frac
+
+
+# ~12 words per filler rep; approximate input-length padding for the load phase.
+_LOAD_FILLER = (
+    "Answer the following request carefully and completely, considering every "
+    "relevant detail before you respond. "
+)
+
+
+def _make_load_prompt(input_tokens: int, idx: int) -> str:
+    """A prompt of roughly ``input_tokens`` words (approximate; identical for
+    the framework under test and the vLLM reference, so ratios stay fair)."""
+    question = (f"Question {idx}: explain in detail how a computer performs a "
+                "matrix multiplication, step by step.")
+    reps = max(1, (max(0, int(input_tokens) - 20)) // 12)
+    return (_LOAD_FILLER * reps) + question
+
+
+def run_throughput(
+    base_url: str, model: str, ladder: List[int], requests_per_level: int,
+    input_tokens: int, output_tokens: int, timeout_s: float,
+) -> List[Dict[str, Any]]:
+    """Saturated-concurrency throughput sweep (mirrors MetaInfer's perf oracle:
+    a concurrency ladder + aggregate output tokens/s + TTFT/TPOT percentiles)."""
+    levels: List[Dict[str, Any]] = []
+    for concurrency in ladder:
+        n = max(requests_per_level, concurrency)
+        messages = [
+            [{"role": "user", "content": _make_load_prompt(input_tokens, i)}]
+            for i in range(n)
+        ]
+
+        def _one(msg: List[Dict[str, str]]) -> Dict[str, Any]:
+            try:
+                return chat_stream(base_url, model, msg, 0.0, output_tokens, timeout_s)
+            except Exception as exc:  # noqa: BLE001
+                return {"error": str(exc)}
+
+        started = time.perf_counter()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
+            results = list(pool.map(_one, messages))
+        wall = time.perf_counter() - started
+
+        ok = [r for r in results if "text" in r]
+        total_out = sum(r["output_chunks"] for r in ok)
+        ttfts = sorted(r["ttft_s"] * 1000 for r in ok)
+        tpots = sorted(
+            (r["total_s"] - r["ttft_s"]) / max(r["output_chunks"] - 1, 1) * 1000
+            for r in ok if r["output_chunks"] > 1
+        )
+        levels.append({
+            "concurrency": concurrency,
+            "requests": n,
+            "ok": len(ok),
+            "errors": n - len(ok),
+            "wall_s": round(wall, 3),
+            "aggregate_tok_s": round(total_out / wall, 2) if wall > 0 else 0.0,
+            "ttft_ms_p50": round(_pct(ttfts, 50), 2) if ttfts else None,
+            "ttft_ms_p90": round(_pct(ttfts, 90), 2) if ttfts else None,
+            "tpot_ms_p50": round(_pct(tpots, 50), 2) if tpots else None,
+            "total_output_tokens": total_out,
+        })
+    return levels
+
+
 def evaluate(
     *, base_url: str, model: str, prompts: Dict[str, Any], framework_name: str,
     launch_command: Optional[str], workdir: Path, boot_timeout_s: float,
     request_timeout_s: float, correct_rate_threshold: float,
     golden_map: Optional[Dict[str, str]] = None,
+    concurrency_ladder: Optional[List[int]] = None,
+    throughput_requests: int = 0,
+    throughput_input_tokens: int = 128,
+    throughput_output_tokens: int = 128,
 ) -> Dict[str, Any]:
     report: Dict[str, Any] = {
         "schema_version": 1,
@@ -370,6 +450,15 @@ def evaluate(
                               "reasons": [f"request failed: {exc}"]})
             results.append(entry)
 
+        throughput: List[Dict[str, Any]] = []
+        if concurrency_ladder:
+            print(f"[evaluate] throughput sweep over concurrency {concurrency_ladder}",
+                  file=sys.stderr)
+            throughput = run_throughput(
+                base_url, model, concurrency_ladder, throughput_requests,
+                throughput_input_tokens, throughput_output_tokens, request_timeout_s,
+            )
+
         monitor.stop()
         monitor.join(timeout=2.0)
         npu = monitor.summary()
@@ -393,6 +482,8 @@ def evaluate(
         report["npu"] = npu
         report["generation"] = {"temperature": temperature, "max_tokens": max_tokens}
         report["results"] = results
+        report["throughput"] = throughput
+        peak_tok_s = max((lvl["aggregate_tok_s"] for lvl in throughput), default=None)
         report["summary"] = {
             "prompts": total_prompts,
             "correct": correct,
@@ -403,6 +494,7 @@ def evaluate(
             "decode_tok_s_mean": (
                 round(statistics.mean(decode_rates), 2) if decode_rates else None
             ),
+            "throughput_tok_s_peak": peak_tok_s,
             "npu_used": npu["used_npu"],
         }
         report["verdict"] = {"pass": passed, "reasons": reasons}
@@ -529,7 +621,25 @@ def _resolve(args: argparse.Namespace, config: Dict[str, Any]) -> Dict[str, Any]
         "correct_rate_threshold": float(pick(
             "correct_rate_threshold", "correct_rate_threshold",
             "correct-rate-threshold", default=0.8)),
+        "concurrency": pick("concurrency", "concurrency", default="1,4,16"),
+        "throughput_requests": int(pick(
+            "throughput_requests", "throughput_requests",
+            "throughput-requests", default=0)),
+        "throughput_input_tokens": int(pick(
+            "throughput_input_tokens", "throughput_input_tokens",
+            "throughput-input-tokens", default=128)),
+        "throughput_output_tokens": int(pick(
+            "throughput_output_tokens", "throughput_output_tokens",
+            "throughput-output-tokens", default=128)),
     }
+
+
+def _parse_int_list(value: Any) -> List[int]:
+    if value in (None, "", []):
+        return []
+    if isinstance(value, (list, tuple)):
+        return [int(v) for v in value]
+    return [int(tok) for tok in str(value).replace(" ", "").split(",") if tok]
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -549,6 +659,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--request-timeout", type=float, help="Per-request timeout (s)")
     parser.add_argument("--correct-rate-threshold", type=float,
                         help="Minimum correct_rate to pass (default 0.8)")
+    parser.add_argument("--concurrency",
+                        help="Throughput sweep concurrency list, e.g. '1,4,16' "
+                             "(empty string disables the sweep)")
+    parser.add_argument("--throughput-requests", type=int,
+                        help="Requests per concurrency level (default: level size)")
+    parser.add_argument("--throughput-input-tokens", type=int,
+                        help="Approx input length for load prompts (default 128)")
+    parser.add_argument("--throughput-output-tokens", type=int,
+                        help="Output tokens per load request (default 128)")
     parser.add_argument("--self-test", action="store_true",
                         help="Validate the harness against a built-in mock server")
     args = parser.parse_args(argv)
@@ -577,6 +696,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         request_timeout_s=cfg["request_timeout"],
         correct_rate_threshold=cfg["correct_rate_threshold"],
         golden_map=golden_map,
+        concurrency_ladder=_parse_int_list(cfg["concurrency"]),
+        throughput_requests=cfg["throughput_requests"],
+        throughput_input_tokens=cfg["throughput_input_tokens"],
+        throughput_output_tokens=cfg["throughput_output_tokens"],
     )
     out_path = Path(cfg["out"])
     out_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -586,6 +709,7 @@ def main(argv: Optional[List[str]] = None) -> int:
           f"golden={summary.get('golden_matched')}/{summary.get('golden_prompts')} "
           f"ttft_p50_ms={summary.get('ttft_ms_p50')} "
           f"decode_tok_s={summary.get('decode_tok_s_mean')} "
+          f"throughput_tok_s_peak={summary.get('throughput_tok_s_peak')} "
           f"npu_used={summary.get('npu_used')}")
     print(f"[evaluate] verdict pass={report['verdict']['pass']} "
           f"reasons={report['verdict']['reasons']}")

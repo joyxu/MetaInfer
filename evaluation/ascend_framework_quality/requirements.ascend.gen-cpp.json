@@ -11,7 +11,7 @@
   "cpp_standard": "C++17",
   "build_constraints": "Use CMake; no network downloads; use system CANN libraries (ACL / aclnn) only; single NPU; build via the system-owned build.sh.",
 
-  "features": [],
+  "features": ["Paged KV cache", "Continuous batching"],
   "max_context_length": 4096,
 
   "kv_block_size": 16,
@@ -19,6 +19,13 @@
   "max_total_cached_tokens": 0,
   "max_concurrency": 4,
   "tp_size": 2,
+
+  "perf_target": "Throughput",
+  "perf_reference": "vLLM",
+  "perf_min_ratio": 0.5,
+  "perf_concurrency": 16,
+  "perf_input_tokens": 128,
+  "perf_output_tokens": 128,
 
   "max_iterations": "20",
   "extra_notes": "Target: single Huawei Ascend 910B (Da Vinci) via CANN. Weights: non-quantized F16 GGUF (do NOT use Q8_0 / INT8). Ascend C for compute, CANN aclnn for GEMM baseline, msprof for profiling, HCCL not needed (single card). Verify all commands against the installed CANN version."

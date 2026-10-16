@@ -44,9 +44,10 @@ Everything is pinned so the two builds differ **only** in the knowledge base:
 | Model | **Qwen3-8B dense**, non-quantized **F16 GGUF** (do NOT use Q8_0 / INT8) |
 | Hardware | **Huawei Ascend 910B**, single NPU |
 | Accelerator backend | **CANN** (ACL / aclnn / Ascend C) |
-| Features | none (single request; no paged KV / continuous batching / TP) |
+| Features | **Paged KV cache + Continuous batching** (single NPU); TP deferred |
 | Context | 4096 tokens |
 | Iterations | 20 |
+| Perf protocol | `perf_target=Throughput`, `perf_reference=vLLM`, `perf_min_ratio=0.5`, `perf_concurrency=16`, 128 in / 128 out tokens |
 | Software | CANN toolkit + ops (record the exact version), opencode CLI, Python 3.11 |
 
 Exact requirements: [`requirements.ascend.gen-cpp.json`](requirements.ascend.gen-cpp.json).
@@ -54,6 +55,40 @@ Exact requirements: [`requirements.ascend.gen-cpp.json`](requirements.ascend.gen
 `metainfer/tasks/gen_cpp_infer_framework/form.yaml` (and
 `gen_infer_framework_cpp/form.yaml`); its executable profile lives in
 `.../orchestrator/hardware_profiles.yaml` (id `ascend-910b-cann`).
+
+---
+
+## Optional features (what exists, what we picked)
+
+`gen-cpp-infer-framework` declares these capabilities in
+`orchestrator/capabilities.yaml`:
+
+| Feature | Maturity | Notes |
+| --- | --- | --- |
+| Paged KV cache | supported | block-based KV; `kv_block_size`, capacity policy |
+| Continuous batching | supported | `max_concurrency`; in-flight scheduling |
+| Tensor parallelism | supported | `tp_size` **exactly 2** and **F16 GGUF only** (Q8_0 TP unavailable) |
+| Speculative decoding | **unavailable** | no contract/acceptance suite; rejected |
+
+Baseline (always on): native C++ build, GGUF loading, model forward, tokenizer,
+single-sequence KV cache, OpenAI-compatible HTTP API (streams SSE → TTFT/TPOT).
+`paged_kv_cache + continuous_batching` activates the supported combination
+contract `paged_kv_with_continuous_batching`.
+
+**Picked: Paged KV cache + Continuous batching; TP deferred.**
+
+- **Why paged + continuous**: vLLM's headline metrics (aggregate throughput, TTFT
+  under load) only exist under **concurrency**. Without continuous batching the
+  framework serves one request at a time, so "throughput" is just single-stream
+  decode rate — not comparable to a batched reference. Paged KV is what makes
+  concurrency memory-safe and matches vLLM's default.
+- **Why not TP**: it needs **≥2 NPUs** and F16 GGUF; this E2E fixes a single NPU.
+  Add it as a later stage on a 2-card host (our F16 choice already satisfies the
+  F16-only rule).
+- **Why not speculative decoding**: **unavailable** — cannot be generated.
+
+A features=`[]` run is still useful as a quick correctness smoke before the
+perf-oriented run.
 
 ---
 
@@ -183,23 +218,48 @@ The harness measures:
 
 ---
 
-## 3. Compare (A/B)
+## 3. Compare (A/B) and against vLLM
+
+Each `evaluate_framework.py` run produces TTFT + decode tok/s (on the
+correctness prompts) **and** a saturated-concurrency throughput sweep
+(`--concurrency`, default `1,4,16`) reporting aggregate tok/s and TTFT/TPOT
+percentiles — the same shape as MetaInfer's own perf oracle.
+
+Run the evaluator against the two frameworks **and** a vLLM-Ascend reference
+serving the same model:
 
 ```bash
-python compare_results.py baseline_result.json ascend_kb_result.json --out comparison.json
+python evaluate_framework.py --launch "bash <baseline-fw>/serve.sh" --framework-name baseline    --out baseline_result.json
+python evaluate_framework.py --launch "bash <ascend-fw>/serve.sh"   --framework-name ascend-kb   --out ascend_kb_result.json
+python evaluate_framework.py --launch "bash <vllm-ascend>/serve.sh" --framework-name vllm-ascend --out vllm_result.json
 ```
 
-or, in one shot:
+Compare (with the vLLM reference ratios):
+
+```bash
+python compare_results.py baseline_result.json ascend_kb_result.json \
+    --reference vllm_result.json --min-ratio 0.5 --out comparison.json
+```
+
+or in one shot:
 
 ```bash
 python run_ab.py \
-    --baseline-launch  "bash <baseline-fw>/serve.sh"  --baseline-name  baseline \
-    --candidate-launch "bash <ascend-fw>/serve.sh"    --candidate-name ascend-kb \
+    --baseline-launch  "bash <baseline-fw>/serve.sh" \
+    --candidate-launch "bash <ascend-fw>/serve.sh" \
+    --reference-launch "bash <vllm-ascend>/serve.sh" \
     --out-dir ab_results
 ```
 
-The comparison reports, side by side: boot, `npu_used`, correctness rate, TTFT,
-decode tok/s, and per-prompt output agreement between the two frameworks.
+The report shows, side by side: boot, `npu_used`, correctness rate, TTFT p50,
+decode tok/s, **throughput_tok_s_peak**, per-prompt agreement, and a
+**vs-reference** section giving each side's throughput and TTFT ratio vs vLLM
+plus whether it meets `--min-ratio` (default 0.5, matching MetaInfer's
+`perf_min_ratio`).
+
+The reference is **vLLM-Ascend** (`vllm-ascend`) serving the same Qwen3-8B; its
+`serve.sh`/launch command is host-specific — provide it via `--reference-launch`
+or `--reference-endpoint`.
 
 ### Success criteria (what "the notebooks helped" looks like)
 
