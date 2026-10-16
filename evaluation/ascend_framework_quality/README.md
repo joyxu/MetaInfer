@@ -28,6 +28,32 @@ the agents can read.
 | `framework_eval.example.json` | Example single-file config for `--config`. |
 | `compare_results.py` | Compare two `result.json` files side by side. |
 | `run_ab.py` | One-shot A/B: evaluate both frameworks and compare. |
+| `generate_with_metainfer.py` | Drive MetaInfer to generate the framework (end-to-end step 1). |
+| `requirements.ascend.gen-cpp.json` | Fixed requirements (task/model/hardware) for the E2E. |
+
+---
+
+## Fixed parameters (this E2E)
+
+Everything is pinned so the two builds differ **only** in the knowledge base:
+
+| Dimension | Fixed value |
+| --- | --- |
+| MetaInfer task | `gen-cpp-infer-framework` |
+| Agent backend | `opencode` (`METAINFER_AGENT_BACKEND=opencode`) |
+| Model | **Qwen3-8B dense**, non-quantized **F16 GGUF** (do NOT use Q8_0 / INT8) |
+| Hardware | **Huawei Ascend 910B**, single NPU |
+| Accelerator backend | **CANN** (ACL / aclnn / Ascend C) |
+| Features | none (single request; no paged KV / continuous batching / TP) |
+| Context | 4096 tokens |
+| Iterations | 20 |
+| Software | CANN toolkit + ops (record the exact version), opencode CLI, Python 3.11 |
+
+Exact requirements: [`requirements.ascend.gen-cpp.json`](requirements.ascend.gen-cpp.json).
+`"Ascend 910B"` is a registered `target_hardware` option in
+`metainfer/tasks/gen_cpp_infer_framework/form.yaml` (and
+`gen_infer_framework_cpp/form.yaml`); its executable profile lives in
+`.../orchestrator/hardware_profiles.yaml` (id `ascend-910b-cann`).
 
 ---
 
@@ -49,26 +75,34 @@ NPU/CANN code layer, but **no** `notebooks/**/ascend*` docs and no
 
 ## 1. Generate a framework with each build
 
-Run each build's WebUI (or orchestrator CLI) and submit the same task, changing
-only the checkout:
+Use the driver (recommended) — it pins the task, model, hardware and agent
+backend, and runs the orchestrator non-interactively:
 
 ```bash
-# baseline build
-cd ../MetaInfer-baseline
-METAINFER_AGENT_BACKEND=opencode ./serve.py      # open http://127.0.0.1:8765
+python generate_with_metainfer.py \
+    --metainfer-root ../MetaInfer-baseline \
+    --requirements requirements.ascend.gen-cpp.json \
+    --model-path /models/Qwen3-8B/qwen3-8b-f16.gguf \
+    --run-dir runs/baseline
 
-# ascend-kb build
-cd /path/to/MetaInfer
-METAINFER_AGENT_BACKEND=opencode ./serve.py
+python generate_with_metainfer.py \
+    --metainfer-root .. \
+    --requirements requirements.ascend.gen-cpp.json \
+    --model-path /models/Qwen3-8B/qwen3-8b-f16.gguf \
+    --run-dir runs/ascend-kb
 ```
 
-Task settings (must be identical for both):
+(Add `--dry-run` to preview the resolved command without generating.) Each run
+prints the generated `serve.sh` path(s):
 
-- Task type: `gen-cpp-infer-framework` (or `gen-infer-framework-cpp`)
-- `target_hardware`: `Ascend 910B`
-- `accelerator_backend`: `CANN`
-- Model: Qwen3-8B (dense)
-- Keep the model, features, iteration budget and other fields the same.
+```
+runs/baseline/workspace/.../serve.sh     # produced by the baseline build
+runs/ascend-kb/workspace/.../serve.sh    # produced by the ascend-kb build
+```
+
+Alternatively use the WebUI (`METAINFER_AGENT_BACKEND=opencode ./serve.py` in each
+checkout) and fill the form with the **fixed parameters** above — the two
+submissions must be identical except for the checkout.
 
 Each build produces a generated framework directory containing `serve.sh` and an
 OpenAI-compatible HTTP server. Record the two output directories:

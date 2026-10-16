@@ -1,0 +1,25 @@
+{
+  "_comment": "Fixed requirements for the Ascend E2E test (task: gen-cpp-infer-framework). Flat schema: form keys at top level (see metainfer/orchestrator/requirements.py). Edit `target_model` to your local F16 GGUF path.",
+  "task_type": "gen-cpp-infer-framework",
+  "label": "ascend-e2e",
+  "raw_request": "Generate a purpose-built Qwen3-8B C++ inference server for a single Ascend 910B NPU (CANN), F16 GGUF weights, OpenAI-compatible HTTP API.",
+
+  "target_model": "/models/Qwen3-8B/qwen3-8b-f16.gguf",
+  "weight_format": "F16 GGUF",
+  "target_hardware": "Ascend 910B",
+
+  "cpp_standard": "C++17",
+  "build_constraints": "Use CMake; no network downloads; use system CANN libraries (ACL / aclnn) only; single NPU; build via the system-owned build.sh.",
+
+  "features": [],
+  "max_context_length": 4096,
+
+  "kv_block_size": 16,
+  "kv_capacity_policy": "Full context per request",
+  "max_total_cached_tokens": 0,
+  "max_concurrency": 4,
+  "tp_size": 2,
+
+  "max_iterations": "20",
+  "extra_notes": "Target: single Huawei Ascend 910B (Da Vinci) via CANN. Weights: non-quantized F16 GGUF (do NOT use Q8_0 / INT8). Ascend C for compute, CANN aclnn for GEMM baseline, msprof for profiling, HCCL not needed (single card). Verify all commands against the installed CANN version."
+}

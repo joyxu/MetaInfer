@@ -94,6 +94,8 @@
       description: "CUDA, SM80"
     - label: "AMD MI300"
       description: "HIP / ROCm"
+    - label: "Ascend 910B"
+      description: "华为昇腾 910B（Da Vinci 架构）；npu-smi / CANN 自动探测"
     - label: "CPU / custom accelerator"
       description: "在备注中描述工具链和 SDK"
 
@@ -109,6 +111,8 @@
       description: "CUDA Runtime、cuBLAS 和可选自定义 CUDA Kernel"
     - label: "HIP / ROCm"
       description: "HIP Runtime、rocBLAS 和可选自定义 HIP Kernel"
+    - label: "CANN / Ascend"
+      description: "CANN 工具链、ACL Runtime、aclnn 与可选 Ascend C Kernel"
     - label: "LibTorch device API"
       description: "使用平台设备后端的 LibTorch C++ Frontend"
     - label: "CPU"

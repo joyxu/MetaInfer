@@ -38,6 +38,8 @@
   options:
     - label: "Hygon Z200"
       description: "Initial validation target"
+    - label: "Ascend 910B"
+      description: "Huawei Ascend 910B (Da Vinci) via CANN / Ascend C; initial-validation, single NPU"
 
 - key: cpp_standard
   question: "Which C++ standard should the generated framework target?"
