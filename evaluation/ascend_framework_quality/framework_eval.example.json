@@ -1,0 +1,14 @@
+{
+  "_comment": "Example: run the whole evaluation from a single file, no CLI flags.",
+  "launch": "bash /path/to/generated/ascend-fw/serve.sh",
+  "endpoint": "http://127.0.0.1:8000",
+  "model": "qwen3",
+  "framework_name": "ascend-kb",
+  "prompts": "prompts.json",
+  "out": "ascend_kb_result.json",
+  "boot_timeout": 900,
+  "request_timeout": 300,
+  "correct_rate_threshold": 0.8,
+  "_golden_note": "After running capture_golden.py, uncomment the next line.",
+  "_golden": "golden.json"
+}

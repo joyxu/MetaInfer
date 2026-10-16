@@ -116,8 +116,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--boot-timeout", type=float, default=900.0)
     parser.add_argument("--request-timeout", type=float, default=300.0)
     parser.add_argument("--correct-rate-threshold", type=float, default=0.8)
+    parser.add_argument("--config",
+                        help="JSON file supplying any of the options above (CLI wins)")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args(argv)
+
+    if args.config:
+        # Re-parse so config values become defaults that CLI flags override.
+        cfg = json.loads(Path(args.config).read_text(encoding="utf-8"))
+        dests = {action.dest for action in parser._actions}
+        parser.set_defaults(**{k: v for k, v in cfg.items()
+                               if k in dests and v is not None})
+        args = parser.parse_args(argv)
 
     if args.self_test:
         return self_test()

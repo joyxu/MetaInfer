@@ -12,16 +12,26 @@ Measured dimensions
 * api         : ``/v1/chat/completions`` returns a well-formed streaming response
 * npu         : the job actually runs on the Ascend NPU (AICore% > 0 during the
                 run), detected via ``npu-smi``; catches silent CPU fallback
-* correctness : greedy (temperature=0) outputs are non-empty/sane and hit an
-                expected substring and/or a golden continuation when supplied
+* correctness : greedy (temperature=0) outputs are sane, hit an expected
+                substring, and (when ``--golden`` is supplied) match a captured
+                reference continuation
 * performance : time-to-first-token (TTFT) and decode throughput (tok/s)
 
-Typical use on an Ascend host, against a framework the MetaInfer task generated:
+Quick start (one command, defaults are bundled):
 
-    python evaluate_framework.py --launch "bash serve.sh" --model qwen3 \
-        --framework-name baseline --out baseline_result.json
+    python evaluate_framework.py --launch "bash <fw>/serve.sh"
 
-Validate the harness itself without an NPU (CI / this dev box):
+Or drive everything from a single config file (no CLI flags):
+
+    python evaluate_framework.py --config framework_eval.json
+
+Capture the golden reference first (see capture_golden.py):
+
+    python capture_golden.py --endpoint http://127.0.0.1:8000 --model qwen3 \
+        --out golden.json
+    python evaluate_framework.py --config framework_eval.json   # picks up golden
+
+Validate the harness without hardware:
 
     python evaluate_framework.py --self-test
 
@@ -213,7 +223,10 @@ def _normalize(text: str) -> str:
     return re.sub(r"\s+", " ", text.strip().lower())
 
 
-def judge(prompt_spec: Dict[str, Any], output: str) -> Tuple[bool, List[str]]:
+def judge(
+    prompt_spec: Dict[str, Any], output: str, golden_text: Optional[str] = None,
+) -> Tuple[bool, List[str]]:
+    """Verdict for one prompt: sanity + ``expect_any`` + optional golden."""
     reasons: List[str] = []
     ok = True
     stripped = output.strip()
@@ -227,10 +240,15 @@ def judge(prompt_spec: Dict[str, Any], output: str) -> Tuple[bool, List[str]]:
     if expected and not any(e.lower() in output.lower() for e in expected):
         ok = False
         reasons.append(f"missing any of {expected!r}")
-    golden = prompt_spec.get("golden")
-    if golden is not None and _normalize(output) != _normalize(str(golden)):
-        ok = False
-        reasons.append("golden continuation mismatch")
+    golden = golden_text if golden_text is not None else prompt_spec.get("golden")
+    if golden is not None:
+        norm_out = _normalize(output)
+        norm_gold = _normalize(str(golden))
+        if not norm_gold:
+            reasons.append("golden is empty (re-run capture_golden.py)")
+        elif not (norm_out == norm_gold or norm_gold in norm_out):
+            ok = False
+            reasons.append("golden continuation mismatch")
     return ok, reasons
 
 
@@ -275,6 +293,7 @@ def evaluate(
     *, base_url: str, model: str, prompts: Dict[str, Any], framework_name: str,
     launch_command: Optional[str], workdir: Path, boot_timeout_s: float,
     request_timeout_s: float, correct_rate_threshold: float,
+    golden_map: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     report: Dict[str, Any] = {
         "schema_version": 1,
@@ -282,6 +301,7 @@ def evaluate(
         "endpoint": base_url,
         "model": model,
         "launch_command": launch_command,
+        "golden_present": bool(golden_map),
     }
 
     proc: Optional[subprocess.Popen] = None
@@ -314,17 +334,21 @@ def evaluate(
         ttfts: List[float] = []
         decode_rates: List[float] = []
         correct = 0
+        golden_prompts = 0
+        golden_matched = 0
         for spec in prompts.get("prompts", []):
+            prompt_id = spec.get("id")
             messages = spec.get("messages") or [
                 {"role": "user", "content": str(spec.get("prompt", ""))}
             ]
-            entry: Dict[str, Any] = {"id": spec.get("id")}
+            golden_text = (golden_map or {}).get(prompt_id)
+            entry: Dict[str, Any] = {"id": prompt_id}
             try:
                 gen = chat_stream(
                     base_url, model, messages, temperature, max_tokens,
                     request_timeout_s,
                 )
-                ok, reasons = judge(spec, gen["text"])
+                ok, reasons = judge(spec, gen["text"], golden_text)
                 entry.update({
                     "output": gen["text"],
                     "ttft_ms": round(gen["ttft_s"] * 1000, 2),
@@ -334,6 +358,9 @@ def evaluate(
                     "ok": ok,
                     "reasons": reasons,
                 })
+                if golden_text is not None:
+                    golden_prompts += 1
+                    golden_matched += 1 if ok else 0
                 ttfts.append(gen["ttft_s"] * 1000)
                 if gen["decode_tok_s"]:
                     decode_rates.append(gen["decode_tok_s"])
@@ -370,6 +397,8 @@ def evaluate(
             "prompts": total_prompts,
             "correct": correct,
             "correct_rate": round(correct_rate, 4),
+            "golden_prompts": golden_prompts,
+            "golden_matched": golden_matched,
             "ttft_ms_p50": _p50(ttfts),
             "decode_tok_s_mean": (
                 round(statistics.mean(decode_rates), 2) if decode_rates else None
@@ -444,35 +473,82 @@ def self_test() -> int:
             base_url=base, model="mock", prompts=prompts, framework_name="self-test",
             launch_command=None, workdir=Path("."), boot_timeout_s=5,
             request_timeout_s=10, correct_rate_threshold=0.8,
+            golden_map={"m": "Paris."},
         )
         assert report["boot"]["ok"], report
         assert report["summary"]["correct_rate"] == 1.0, report["summary"]
+        assert report["summary"]["golden_matched"] == 1, report["summary"]
         assert report["verdict"]["pass"], report["verdict"]
         print("SELF-TEST OK: boot probe, SSE streaming, TTFT/decode timing, "
-              "judging and verdict all work.")
+              "golden match, judging and verdict all work.")
         return 0
     finally:
         server.shutdown()
 
 
 # --------------------------------------------------------------------------- #
-# CLI
+# CLI + config resolution
 # --------------------------------------------------------------------------- #
+
+_BUNDLED_PROMPTS = str(Path(__file__).with_name("prompts.json"))
+
+
+def _load_json_object(path: str, what: str) -> Dict[str, Any]:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise SystemExit(f"{what} must be a JSON object: {path}")
+    return data
+
+
+def _resolve(args: argparse.Namespace, config: Dict[str, Any]) -> Dict[str, Any]:
+    """Merge CLI (wins) over config (wins) over built-in defaults."""
+
+    def pick(attr: str, *keys: str, default: Any = None) -> Any:
+        cli = getattr(args, attr)
+        if cli is not None:
+            return cli
+        for key in keys:
+            if config.get(key) is not None:
+                return config[key]
+        return default
+
+    return {
+        "endpoint": pick("endpoint", "endpoint", default="http://127.0.0.1:8000"),
+        "launch": pick("launch", "launch", default=None),
+        "model": pick("model", "model", default="qwen3"),
+        "framework_name": pick("framework_name", "framework_name", "framework-name",
+                               default="framework"),
+        "prompts": pick("prompts", "prompts", default=_BUNDLED_PROMPTS),
+        "golden": pick("golden", "golden", default=None),
+        "out": pick("out", "out", default="result.json"),
+        "workdir": pick("workdir", "workdir", default="."),
+        "boot_timeout": float(pick("boot_timeout", "boot_timeout", "boot-timeout",
+                                   default=900.0)),
+        "request_timeout": float(pick("request_timeout", "request_timeout",
+                                      "request-timeout", default=300.0)),
+        "correct_rate_threshold": float(pick(
+            "correct_rate_threshold", "correct_rate_threshold",
+            "correct-rate-threshold", default=0.8)),
+    }
+
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--config", help="JSON file with any of the options below")
     parser.add_argument("--endpoint", help="Base URL of an already-running framework")
     parser.add_argument("--launch", help="Shell command that starts the framework")
-    parser.add_argument("--model", default="qwen3", help="Model name to request")
-    parser.add_argument("--framework-name", default="framework",
+    parser.add_argument("--model", help="Model name to request (default qwen3)")
+    parser.add_argument("--framework-name",
                         help="Label for this run (e.g. baseline / ascend-kb)")
-    parser.add_argument("--prompts", default=str(Path(__file__).with_name("prompts.json")))
-    parser.add_argument("--out", default="result.json")
-    parser.add_argument("--workdir", default=".")
-    parser.add_argument("--boot-timeout", type=float, default=900.0)
-    parser.add_argument("--request-timeout", type=float, default=300.0)
-    parser.add_argument("--correct-rate-threshold", type=float, default=0.8)
+    parser.add_argument("--prompts", help="Prompt suite JSON (default: bundled prompts.json)")
+    parser.add_argument("--golden", help="Captured golden JSON from capture_golden.py")
+    parser.add_argument("--out", help="Where to write result.json")
+    parser.add_argument("--workdir", help="Scratch dir for launch logs")
+    parser.add_argument("--boot-timeout", type=float, help="Seconds to wait for health")
+    parser.add_argument("--request-timeout", type=float, help="Per-request timeout (s)")
+    parser.add_argument("--correct-rate-threshold", type=float,
+                        help="Minimum correct_rate to pass (default 0.8)")
     parser.add_argument("--self-test", action="store_true",
                         help="Validate the harness against a built-in mock server")
     args = parser.parse_args(argv)
@@ -480,26 +556,34 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.self_test:
         return self_test()
 
-    if not args.endpoint and not args.launch:
-        parser.error("provide --endpoint (running framework) or --launch (start it)")
-    base_url = args.endpoint or "http://127.0.0.1:8000"
-    if not args.endpoint and args.launch:
-        print("[evaluate] --launch given without --endpoint; assuming "
-              f"{base_url} (override with --endpoint)", file=sys.stderr)
+    config = _load_json_object(args.config, "config") if args.config else {}
+    cfg = _resolve(args, config)
 
-    prompts = json.loads(Path(args.prompts).read_text(encoding="utf-8"))
+    if not cfg["endpoint"] and not cfg["launch"]:
+        parser.error("provide --endpoint (running framework) or --launch (start it)")
+    if not cfg["launch"] and cfg["endpoint"] == "http://127.0.0.1:8000":
+        print("[evaluate] no --launch/--endpoint; assuming default endpoint "
+              "http://127.0.0.1:8000", file=sys.stderr)
+
+    prompts = _load_json_object(cfg["prompts"], "prompts")
+    golden_map: Optional[Dict[str, str]] = None
+    if cfg["golden"]:
+        golden_map = _load_json_object(cfg["golden"], "golden").get("golden") or {}
+
     report = evaluate(
-        base_url=base_url, model=args.model, prompts=prompts,
-        framework_name=args.framework_name, launch_command=args.launch,
-        workdir=Path(args.workdir), boot_timeout_s=args.boot_timeout,
-        request_timeout_s=args.request_timeout,
-        correct_rate_threshold=args.correct_rate_threshold,
+        base_url=cfg["endpoint"], model=cfg["model"], prompts=prompts,
+        framework_name=cfg["framework_name"], launch_command=cfg["launch"],
+        workdir=Path(cfg["workdir"]), boot_timeout_s=cfg["boot_timeout"],
+        request_timeout_s=cfg["request_timeout"],
+        correct_rate_threshold=cfg["correct_rate_threshold"],
+        golden_map=golden_map,
     )
-    out_path = Path(args.out)
+    out_path = Path(cfg["out"])
     out_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     summary = report.get("summary", {})
     print(f"[evaluate] {report['framework_name']}: boot={report['boot']['ok']} "
           f"correct={summary.get('correct_rate')} "
+          f"golden={summary.get('golden_matched')}/{summary.get('golden_prompts')} "
           f"ttft_p50_ms={summary.get('ttft_ms_p50')} "
           f"decode_tok_s={summary.get('decode_tok_s_mean')} "
           f"npu_used={summary.get('npu_used')}")

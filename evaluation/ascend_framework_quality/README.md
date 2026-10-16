@@ -17,6 +17,20 @@ the agents can read.
 
 ---
 
+## Files
+
+| File | Purpose |
+| --- | --- |
+| `evaluate_framework.py` | Score one framework: boot, api, NPU usage, correctness, performance. `--self-test` validates the harness. |
+| `capture_golden.py` | Capture golden greedy continuations from a trusted reference (endpoint or HuggingFace). |
+| `prompts.json` | Fixed prompt suite (each with `expect_any` sanity checks). |
+| `golden.json` | Golden reference holder (template; fill with `capture_golden.py`). |
+| `framework_eval.example.json` | Example single-file config for `--config`. |
+| `compare_results.py` | Compare two `result.json` files side by side. |
+| `run_ab.py` | One-shot A/B: evaluate both frameworks and compare. |
+
+---
+
 ## 0. The two builds
 
 The baseline is a detached worktree of the code-only commit:
@@ -68,22 +82,60 @@ OpenAI-compatible HTTP server. Record the two output directories:
 
 ## 2. Score each framework
 
-Run the evaluator **on the Ascend host**, once per framework:
+Run the evaluator **on the Ascend host** (this is a CLI — there is no GUI button,
+but the defaults make it effectively one command).
+
+### One command (all defaults bundled)
 
 ```bash
-python evaluate_framework.py \
-    --launch "bash <baseline-fw>/serve.sh" \
-    --model qwen3 --framework-name baseline \
-    --out baseline_result.json
-
-python evaluate_framework.py \
-    --launch "bash <ascend-fw>/serve.sh" \
-    --model qwen3 --framework-name ascend-kb \
-    --out ascend_kb_result.json
+python evaluate_framework.py --launch "bash <fw>/serve.sh"
 ```
 
-(The framework is expected to serve at `http://127.0.0.1:8000`; override with
-`--endpoint`. Boot timeout defaults to 900 s because NPU weight loading is slow.)
+Defaults: endpoint `http://127.0.0.1:8000`, model `qwen3`, bundled `prompts.json`,
+boot timeout 900 s (NPU weight loading is slow), correctness threshold 0.8,
+output `result.json`. If your framework serves on a different port, add
+`--endpoint http://127.0.0.1:<port>`.
+
+### Or drive it entirely from one config file
+
+```bash
+cp framework_eval.example.json my_eval.json   # edit launch/endpoint/model/out
+python evaluate_framework.py --config my_eval.json
+```
+
+`--config` accepts a JSON object with any of the options; **CLI flags override
+config values**. This is the "single button" path: keep one config per framework
+and run them with no flags.
+
+### A/B run (both frameworks, one command)
+
+```bash
+python evaluate_framework.py --launch "bash <baseline-fw>/serve.sh" \
+    --framework-name baseline --out baseline_result.json
+python evaluate_framework.py --launch "bash <ascend-fw>/serve.sh" \
+    --framework-name ascend-kb --out ascend_kb_result.json
+```
+
+## 2b. What the harness reports
+
+| Field (in `result.json`) | Meaning |
+| --- | --- |
+| `boot.ok`, `boot.seconds`, `boot.health_path` | did the framework come up, how fast, on which probe |
+| `npu.used_npu`, `npu.max_aicore_pct` | was the NPU actually busy (catches silent CPU fallback) |
+| `summary.correct_rate` | fraction of prompts passing sanity + `expect_any` (+ golden) |
+| `summary.golden_matched / golden_prompts` | golden agreement (only when `--golden`) |
+| `summary.ttft_ms_p50`, `summary.decode_tok_s_mean` | performance |
+| `verdict.pass`, `verdict.reasons` | overall pass/fail + explanations |
+
+The verdict fails if boot fails, no prompts ran, or `correct_rate` is below the
+threshold. A zero-NPU-utilisation reading is reported as a **warning** in
+`verdict.reasons` (the framework likely did not run on the NPU).
+
+## 2c. Config reference
+
+Any of these keys may appear in the `--config` JSON (snake_case or kebab-case):
+`launch`, `endpoint`, `model`, `framework_name`, `prompts`, `golden`, `out`,
+`workdir`, `boot_timeout`, `request_timeout`, `correct_rate_threshold`.
 
 The harness measures:
 
@@ -130,13 +182,29 @@ must be investigated before any perf comparison.
 
 ---
 
-## 4. Optional: correctness against a reference
+## 4. Golden references (objective correctness)
 
-For a stronger correctness signal, add a `golden` field per prompt in
-`prompts.json` (the expected greedy continuation), or point both frameworks at a
-reference endpoint (e.g. a HuggingFace/`torch_npu` reference) and compare the
-`output_agreement_rate`. Greedy decoding should be near-identical across correct
-frameworks on the same model and weights.
+`expect_any` only checks that an answer is *sane*; golden checks that the greedy
+continuation **matches the target model**. Golden is **captured, never
+hand-written** — using a different model's output as golden would be a false
+oracle.
+
+```bash
+# 1) capture from a trusted reference for the SAME model + weights.
+#    (a) a known-good framework / vLLM-Ascend endpoint:
+python capture_golden.py --endpoint http://127.0.0.1:8000 --model qwen3 --out golden.json
+#    (b) or local HuggingFace weights (NPU used automatically if torch_npu present):
+python capture_golden.py --hf /models/Qwen3-8B --out golden.json
+
+# 2) evaluate with golden (add "golden": "golden.json" to your config, or:)
+python evaluate_framework.py --launch "bash <fw>/serve.sh" --golden golden.json
+```
+
+Golden matching is normalized (whitespace/case) exact **or** substring, so
+trailing differences do not fail a correct framework. The shipped `golden.json`
+is an empty template, so it is a **no-op** until you capture.
+
+`capture_golden.py --self-test` validates the capture logic without a model.
 
 ---
 
@@ -144,7 +212,8 @@ frameworks on the same model and weights.
 
 ```bash
 python evaluate_framework.py --self-test   # mock OpenAI server; no NPU needed
-python run_ab.py --self-test               # full A/B pipeline on two mock servers
+python capture_golden.py  --self-test      # golden capture logic
+python run_ab.py          --self-test      # full A/B pipeline on two mock servers
 ```
 
 These assert the harness's boot probe, SSE streaming, TTFT/decode timing, judging

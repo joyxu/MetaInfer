@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "_note": "Template / placeholder. Run capture_golden.py against a trusted reference for the SAME model+weights to fill `golden`; do not hand-write golden from a different model. An empty `golden` map is a no-op (no golden check).",
+  "model": null,
+  "source": null,
+  "created_at": null,
+  "verified": false,
+  "golden": {}
+}
