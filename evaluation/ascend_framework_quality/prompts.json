@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "generation": {
+    "temperature": 0.0,
+    "max_tokens": 64
+  },
+  "prompts": [
+    {
+      "id": "en_capital",
+      "messages": [{"role": "user", "content": "What is the capital of France? Answer in one word."}],
+      "expect_any": ["paris"]
+    },
+    {
+      "id": "en_math",
+      "messages": [{"role": "user", "content": "What is 12 times 12? Answer with the number only."}],
+      "expect_any": ["144"]
+    },
+    {
+      "id": "zh_mountain",
+      "messages": [{"role": "user", "content": "世界上最高的山峰是"}],
+      "expect_any": ["珠穆朗玛", "珠峰", "everest"]
+    },
+    {
+      "id": "zh_flag",
+      "messages": [{"role": "user", "content": "中国的国旗是"}],
+      "expect_any": ["五星", "红旗", "中华人民共和国"]
+    },
+    {
+      "id": "en_code",
+      "messages": [{"role": "user", "content": "Write a Python one-liner that returns the sum of the integers from 1 to 10."}],
+      "expect_any": ["sum", "55"]
+    },
+    {
+      "id": "zh_sky",
+      "messages": [{"role": "user", "content": "天空为什么是蓝色的？请用一句话回答。"}],
+      "expect_any": ["散射", "波长", "瑞利", "蓝色光"]
+    }
+  ]
+}
