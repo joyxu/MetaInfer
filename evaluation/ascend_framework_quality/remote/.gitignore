@@ -1,0 +1,5 @@
+# Credentials / host-specific connection info — never commit these.
+remote.env
+*.pem
+id_rsa*
+id_ed25519*

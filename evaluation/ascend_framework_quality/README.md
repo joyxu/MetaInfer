@@ -30,6 +30,7 @@ the agents can read.
 | `run_ab.py` | One-shot A/B: evaluate both frameworks and compare. |
 | `generate_with_metainfer.py` | Drive MetaInfer to generate the framework (end-to-end step 1). |
 | `requirements.ascend.gen-cpp.json` | Fixed requirements (task/model/hardware) for the E2E. |
+| `remote/` | Connect to the Ascend A3 / CANNLab host and run the E2E there (`remote.ps1`, `remote_env_check.sh`). |
 
 ---
 
