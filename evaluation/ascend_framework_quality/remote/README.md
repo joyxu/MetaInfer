@@ -5,7 +5,41 @@ CANNLab) host so the end-to-end test can be generated and evaluated there.
 
 Nothing here contains credentials — `remote.env` is gitignored.
 
-## Prerequisites
+---
+
+## Path A — VS Code Remote-SSH (AtomGit Dev Space) ← likely your case
+
+If CANNLab access is an **AtomGit Dev Space** opened with the VS Code **Remote-SSH**
+extension, the connection and auth (AtomGit login) are handled by the extension —
+you do **not** need `remote.env`, an SSH key, or `remote.ps1`.
+
+1. In VS Code, use Remote-SSH to attach to the CANNLab Dev Space (AtomGit login).
+2. Open the **remote terminal** (`Terminal → New Terminal`); it runs on the NPU node.
+3. Get the harness + MetaInfer onto the node (the Dev Space usually is a git
+   workspace — clone/pull there, or drag-drop the `evaluation/` folder in).
+4. Run the read-only environment check:
+
+   ```bash
+   bash remote_env_check.sh
+   ```
+
+5. Run the end-to-end test (see [Step 4](#step-4--run-the-end-to-end-test-on-the-node)).
+
+Nothing needs to leave the Dev Space, and no credential is ever typed.
+
+> I could not verify the exact CANNLab/AtomGit Dev Space mechanics from public
+> docs. If the remote terminal does **not** see the NPUs directly (login node vs
+> compute node, container, `module load`), tell me — the dev-space manual page
+> would settle it.
+
+---
+
+## Path B — raw SSH from PowerShell (fallback)
+
+Use this only if the node also exposes a normal SSH endpoint (host/port/user +
+key). If the VS Code extension is the only way in, ignore Path B.
+
+### Prerequisites
 
 - **Local**: OpenSSH client (`ssh`, `scp`) — already present on this machine.
 - **Remote A3 node**: CANN toolkit + ops, the NPU driver (so `npu-smi` works),
@@ -90,12 +124,14 @@ python compare_results.py baseline_result.json ascend_kb_result.json \
 
 ## What I need from you to finish the setup
 
-1. **How to reach the node**: direct SSH by IP, SSH via a jump host, or VPN then SSH.
-2. **Host / port / username**.
-3. **Auth**: private-key path, or password (or a short-lived token/certificate).
-4. Whether a **model** (Qwen3-8B F16 GGUF) and **vLLM-Ascend** are already present
-   on the node, or need installing, and the **assigned NPU id(s)**.
-5. Any CANNLab-specific quirks (login node vs compute node, module load, container).
+1. The **CANNLab Dev Space manual page** (or the `user@host:port` the VS Code
+   Remote-SSH extension shows) — to confirm whether Path A alone is enough.
+2. Whether the remote terminal sees the NPUs directly — paste the `npu-smi info`
+   output from `remote_env_check.sh`, and note login vs compute node / container /
+   `module load`.
+3. Whether a **Qwen3-8B F16 GGUF** model and **vLLM-Ascend** are present or need
+   installing, plus the **assigned NPU id(s)**.
+4. For Path B only: host/port/user and a key path (never paste a password in chat).
 
 ## Security
 
