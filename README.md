@@ -131,8 +131,25 @@ pip install -r requirements.txt
 ./serve.py
 ```
 
-Open <http://127.0.0.1:8765>, create a task, choose
-`gen-cpp-infer-framework`, and supply the model, hardware, and SLO contract.
+`./serve.py` listens on `127.0.0.1:8765` by default. `127.0.0.1` is the
+loopback address of the machine running the server, not a workspace-specific
+address. If MetaInfer runs on your local machine, open
+<http://127.0.0.1:8765>, create a task, choose `gen-cpp-infer-framework`, and
+supply the model, hardware, and SLO contract. The startup line prints the exact
+bind URL.
+
+If MetaInfer runs on a remote host or container, `127.0.0.1` on your laptop
+points to your laptop, not to that host. Prefer an SSH tunnel:
+
+```bash
+ssh -L 8765:127.0.0.1:8765 <user>@<host>
+# then open http://127.0.0.1:8765 locally
+```
+
+For direct LAN access, bind explicitly with
+`./serve.py --host 0.0.0.0 --port 8765` and open
+`http://<server-ip>:8765`. Prefer the tunnel; the WebUI has no built-in
+authentication, so do not expose it on an untrusted network.
 
 ### 3. Run the monitor on a task
 

@@ -123,8 +123,23 @@ pip install -r requirements.txt
 ./serve.py
 ```
 
-打开 <http://127.0.0.1:8765>，新建任务，选择
-`gen-cpp-infer-framework`，填写模型、硬件和 SLO 契约。
+`./serve.py` 默认监听 `127.0.0.1:8765`。`127.0.0.1` 是运行服务那台机器的
+loopback 地址，不是本 workspace 专用地址。如果 MetaInfer 跑在本机，打开
+<http://127.0.0.1:8765>，新建任务，选择 `gen-cpp-infer-framework`，填写模型、
+硬件和 SLO 契约。启动日志会打印实际绑定 URL。
+
+如果 MetaInfer 跑在远端主机或容器里，你笔记本上的 `127.0.0.1` 指向笔记本，
+不是远端主机。优先使用 SSH 隧道：
+
+```bash
+ssh -L 8765:127.0.0.1:8765 <user>@<host>
+# 然后在本地打开 http://127.0.0.1:8765
+```
+
+如果需要直接走局域网，显式绑定：
+`./serve.py --host 0.0.0.0 --port 8765`，再打开
+`http://<server-ip>:8765`。优先使用隧道；WebUI 没有内置认证，不要暴露在
+不可信网络上。
 
 ### 3. 对任务运行监控器
 
