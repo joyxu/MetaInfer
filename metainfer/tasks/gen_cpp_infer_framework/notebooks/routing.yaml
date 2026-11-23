@@ -23,8 +23,11 @@ documents:
     path: model/qwen3/forward_graph.md
     summary: Qwen3 model graph, tensor shapes, attention, and KV-cache expectations.
   qwen3-model-contract:
+    path: model/qwen3/qwen3_1.7b_contract.md
+    summary: Qwen3-1.7B architecture (H=2048, I=6144, L=28, Nq=16, Nkv=8, D=128, tied embeddings), tensor naming, and baseline execution contract.
+  qwen3-8b-legacy-contract:
     path: model/qwen3/qwen3_8b_contract.md
-    summary: Qwen3-8B architecture, tensor naming, and baseline execution contract.
+    summary: Legacy Qwen3-8B contract (Z200/Q8_0 history). Not referenced by the current 1.7B/Ascend routes.
   z200-operator-contract:
     path: backend/z200/qwen3_operator_contract.md
     summary: F16/Q8_0 dtype dispatch, HIP kernels, hipBLAS calls, layouts, and workspaces.
@@ -168,6 +171,22 @@ requirement_routes:
   - id: ascend-910b
     field: target_hardware
     values: [Ascend 910B]
+    add:
+      planner:
+        required: [ascend-operator-contract]
+        optional: [ascend-910b-hardware]
+      implementer:
+        optional: [ascend-910b-hardware]
+      reviewer:
+        optional: [ascend-910b-hardware]
+      perf_tester:
+        required: [ascend-910b-hardware, ascend-operator-contract]
+      perf_planner:
+        required: [ascend-910b-hardware, ascend-operator-contract]
+
+  - id: ascend-910c
+    field: target_hardware
+    values: [Ascend 910C]
     add:
       planner:
         required: [ascend-operator-contract]

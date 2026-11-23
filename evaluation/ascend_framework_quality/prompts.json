@@ -2,7 +2,7 @@
   "schema_version": 1,
   "generation": {
     "temperature": 0.0,
-    "max_tokens": 64
+    "max_tokens": 256
   },
   "prompts": [
     {

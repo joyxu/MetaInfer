@@ -1,0 +1,7 @@
+build/
+metainfer_cpp_server
+qwen3_numeric_tests
+server.stdout.log
+server.stderr.log
+perf/*.stdout
+perf/*.stderr

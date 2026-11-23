@@ -98,7 +98,7 @@ class NpuMonitor(threading.Thread):
     def __init__(self, interval_s: float = 0.5) -> None:
         super().__init__(daemon=True)
         self.interval_s = interval_s
-        self._stop = threading.Event()
+        self._stop_evt = threading.Event()
         self.samples: List[int] = []
         self.tool = shutil.which("npu-smi")
         self.error: Optional[str] = None
@@ -107,7 +107,7 @@ class NpuMonitor(threading.Thread):
         if not self.tool:
             self.error = "npu-smi not found on PATH"
             return
-        while not self._stop.is_set():
+        while not self._stop_evt.is_set():
             try:
                 proc = subprocess.run(
                     [self.tool, "info"], capture_output=True, text=True, timeout=5,
@@ -117,10 +117,10 @@ class NpuMonitor(threading.Thread):
                     self.samples.append(max(vals))
             except (subprocess.SubprocessError, OSError) as exc:
                 self.error = str(exc)
-            self._stop.wait(self.interval_s)
+            self._stop_evt.wait(self.interval_s)
 
     def stop(self) -> None:
-        self._stop.set()
+        self._stop_evt.set()
 
     def summary(self) -> Dict[str, Any]:
         return {
@@ -172,6 +172,12 @@ def chat_stream(
         "model": model, "messages": messages, "temperature": temperature,
         "max_tokens": max_tokens, "stream": True,
     }
+    if os.environ.get("EVAL_NO_THINKING", "0") == "1":
+        # Qwen3: disable reasoning so greedy answers are direct and comparable.
+        # Sent only when requested: strict servers (e.g. the generated framework)
+        # reject unknown fields with HTTP 400, and those already default to
+        # enable_thinking=false, so they need not (and must not) receive it.
+        payload["chat_template_kwargs"] = {"enable_thinking": False}
     req = urllib.request.Request(
         base_url.rstrip("/") + "/v1/chat/completions",
         data=json.dumps(payload).encode("utf-8"), method="POST",

@@ -352,6 +352,14 @@ class SubAgentManager:
                 with self._ctrl_lock:
                     self._results[spec.name] = result
                 return AgentHandle(spec=spec, attempt=attempt - 1)
+            # Conversation continuity across retries: when the failed
+            # attempt exposed a session id, resume it so the retry continues
+            # from the prior context (files already read, diagnoses, and the
+            # in-progress build) instead of re-exploring from scratch. This
+            # is what makes a killed (timeout) attempt's *reasoning* reusable,
+            # not just its on-disk workspace.
+            if result.session_id:
+                spec.resume_session_id = result.session_id
             # If the failure was caused by a stale session resume (ccb
             # sessions are in-memory, not persisted across processes),
             # drop resume_session_id so the retry starts fresh instead

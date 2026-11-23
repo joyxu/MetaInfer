@@ -1427,6 +1427,19 @@ oracle report, and judge outputs from the test you're reviewing. Open them:
         review_path = iter_dir / "review.md"
     return f"""You are the **REVIEWER** for MetaInfer iteration #{iteration}.
 
+# FIRST ACTION (mandatory)
+Before reading code or logs, create `{review_path}` with a conservative
+placeholder so an interrupted review never silently passes the gate:
+
+```
+Verdict: NEEDS_FIX
+Status: review in progress
+```
+
+Then perform the review and overwrite the file with the final verdict and
+evidence. If the final verdict is PASS, the file must start with
+`Verdict: PASS`.
+
 You run AFTER the test step. Your verdict is a hard gate for this iteration.
 The next phase is allowed only when the correctness result is passing and you
 write an explicit `Verdict: PASS`. `NEEDS_FIX` or a missing verdict routes the

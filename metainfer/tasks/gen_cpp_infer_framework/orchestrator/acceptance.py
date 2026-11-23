@@ -807,7 +807,7 @@ def read_review_verdict(path: Path) -> Optional[str]:
     except OSError:
         return None
     match = re.search(
-        r"^\s*(?:[-*]\s*)?(?:\*\*)?Verdict(?:\*\*)?\s*:\s*\**\s*"
+        r"^\s*(?:#{1,6}\s*)?(?:[-*]\s*)?(?:\*\*)?Verdict(?:\*\*)?\s*:\s*\**\s*"
         r"(PASS|NEEDS_FIX)\b",
         text,
         re.I | re.M,

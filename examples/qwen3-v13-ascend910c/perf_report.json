@@ -1,0 +1,101 @@
+{
+  "schema_version": 2,
+  "task_id": "",
+  "iteration": 13,
+  "measured_at": 1793641595.3085775,
+  "methodology": {
+    "concurrency_ladder": [
+      1,
+      4,
+      16
+    ],
+    "runs_per_level": 1,
+    "warmup_requests": 1,
+    "request_timeout_s": 120,
+    "startup_timeout_s": 600,
+    "hardware_profile": {
+      "selected": "Ascend 910C",
+      "id": "ascend-910c-cann",
+      "external_profiler_command": []
+    },
+    "prompts_source": "package_default:perf_prompts.yaml",
+    "prompts_count": 45,
+    "tokenizer_source": "tiktoken:cl100k_base",
+    "profile_enabled": false
+  },
+  "hardware": {
+    "collected": false
+  },
+  "results": [
+    {
+      "concurrency": 1,
+      "runs": 1,
+      "tokens_per_sec_median": 103.23,
+      "tokens_per_sec_stdev": 0.0,
+      "tokens_per_sec_min": 103.23,
+      "tokens_per_sec_max": 103.23,
+      "ms_per_request_median": 533.66,
+      "p50_ms_median": 201.82,
+      "p99_ms_median": 2391.65,
+      "total_output_tokens_sum": 2480,
+      "total_input_tokens_sum": 905,
+      "wall_s_sum": 24.02,
+      "num_requests_sum": 45,
+      "errors_total": 0
+    },
+    {
+      "concurrency": 4,
+      "runs": 1,
+      "tokens_per_sec_median": 336.37,
+      "tokens_per_sec_stdev": 0.0,
+      "tokens_per_sec_min": 336.37,
+      "tokens_per_sec_max": 336.37,
+      "ms_per_request_median": 588.13,
+      "p50_ms_median": 246.28,
+      "p99_ms_median": 2539.49,
+      "total_output_tokens_sum": 2480,
+      "total_input_tokens_sum": 905,
+      "wall_s_sum": 7.37,
+      "num_requests_sum": 45,
+      "errors_total": 0
+    },
+    {
+      "concurrency": 16,
+      "runs": 1,
+      "tokens_per_sec_median": 668.87,
+      "tokens_per_sec_stdev": 0.0,
+      "tokens_per_sec_min": 668.87,
+      "tokens_per_sec_max": 668.87,
+      "ms_per_request_median": 788.39,
+      "p50_ms_median": 404.92,
+      "p99_ms_median": 2829.62,
+      "total_output_tokens_sum": 2480,
+      "total_input_tokens_sum": 905,
+      "wall_s_sum": 3.71,
+      "num_requests_sum": 45,
+      "errors_total": 0
+    }
+  ],
+  "primary": {
+    "concurrency": 16,
+    "tokens_per_sec": 668.87,
+    "tokens_per_sec_stdev": 0.0,
+    "ms_per_request_median": 788.39,
+    "p50_ms_median": 404.92,
+    "p99_ms_median": 2829.62
+  },
+  "target": null,
+  "regression": null,
+  "profile_artifacts": [],
+  "notes": "",
+  "tokens_per_sec": 668.87,
+  "ms_per_request": 788.39,
+  "p50_ms": 404.92,
+  "p99_ms": 2829.62,
+  "total_tokens": 2480.0,
+  "total_wall_s": 3.71,
+  "concurrency": 16,
+  "num_requests": 45,
+  "errors_total": 0,
+  "error_rate": 0.0
+}

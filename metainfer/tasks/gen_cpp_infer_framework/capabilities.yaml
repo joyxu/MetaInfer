@@ -40,6 +40,11 @@ global_parameters:
     type: integer
     default: 4096
     minimum: 1
+  num_layers:
+    source_field: num_layers
+    type: integer
+    default: 36
+    minimum: 1
 
 performance_parameters:
   objective:

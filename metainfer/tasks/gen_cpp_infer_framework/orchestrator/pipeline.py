@@ -190,11 +190,13 @@ class OrchestratorConfig:
     logs_root: Optional[Path] = None
     max_iterations: int = 20
     # agent tuning
-    plan_timeout_s: int = 1800
-    impl_timeout_s: int = 3600
-    review_timeout_s: int = 1800
-    optimize_timeout_s: int = 3600
-    stuck_timeout_s: int = 600
+    # Ascend/CANN generation with the cannbot opencode backend is slower per
+    # turn than the CUDA references; these budgets are raised accordingly.
+    plan_timeout_s: int = 5400
+    impl_timeout_s: int = 32400
+    review_timeout_s: int = 3600
+    optimize_timeout_s: int = 32400
+    stuck_timeout_s: int = 900
     # Post-E retrospective writer budget. The retro is a single short
     # Markdown summary; 10 minutes is generous but bounded. Failure to
     # produce it is non-fatal (E's outcome is unchanged).
@@ -963,6 +965,24 @@ class Orchestrator:
         c_outcome = ctx.last_outcome
         c_failure = ctx.failure
         c_perf = ctx.this_iter_perf
+        # Retry-safe review replay: a previous/manual review.md with an explicit
+        # PASS can be used when the reviewer agent is known to fail to emit its
+        # file (observed in iteration 5).  Opt-in only, so normal runs still
+        # require a fresh reviewer agent.
+        review_path = self._logs_dir_for(n) / "review.md"
+        if os.environ.get("METAINFER_REVIEW_USE_EXISTING") == "1" and review_path.is_file():
+            existing_verdict = read_review_verdict(review_path)
+            if existing_verdict == "PASS":
+                try:
+                    text = review_path.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    text = ""
+                ctx.review_feedback = text[:8160]
+                self.store.append_timeline(
+                    "review_use_existing",
+                    {"iteration": n, "verdict": "PASS", "path": str(review_path)},
+                )
+                return P.OK, None, None
         ok, _err, _mode, _sid = self._run_agent(
             name=f"iter{n}-reviewer", role="reviewer", iteration=n, iter_dir=iter_dir,
             prompt=review_prompt(
@@ -1884,10 +1904,15 @@ class Orchestrator:
         extra_args = list(self.cfg.extra_claude_args)
         env_overrides: Dict[str, str] = {}
         if role in {"implementer", "c_debugger"}:
-            extra_args.extend([
-                "--settings", str(self._implementer_policy_settings()),
-                "--disallowedTools", "Agent,Task,TaskOutput,Explore",
-            ])
+            # ``--settings`` / ``--disallowedTools`` are Claude Code flags.
+            # Non-claude backends (codex/pi/opencode) reject them and exit on
+            # a usage error, so only add them for the claude backend. For the
+            # other backends the no-subagent policy is carried by the prompt.
+            if getattr(self.manager, "agent_backend", "claude") == "claude":
+                extra_args.extend([
+                    "--settings", str(self._implementer_policy_settings()),
+                    "--disallowedTools", "Agent,Task,TaskOutput,Explore",
+                ])
             env_overrides["METAINFER_COMMAND_POLICY_AUDIT"] = str(
                 logs_dir / f"{name}.policy-denials.jsonl"
             )

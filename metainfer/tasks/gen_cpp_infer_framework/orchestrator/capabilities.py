@@ -645,7 +645,9 @@ def _compile_resource_contract(
         )
 
     model = _mapping(registry.get("resource_model", {}), "resource_model")
-    num_layers = int(model.get("num_layers", 36))
+    # The registry's resource_model is a Qwen3-8B template; per-task models
+    # (e.g. Qwen3-1.7B, 28 layers) override it via requirements:num_layers.
+    num_layers = int(parameters.get("num_layers", model.get("num_layers", 36)))
     num_kv_heads = int(model.get("num_kv_heads", 8))
     head_dim = int(model.get("head_dim", 128))
     scalable_kv = (

@@ -1,0 +1,86 @@
+{
+  "note": "Ad-hoc non-streaming like-for-like benchmark, 2026-10-27. Values transcribed from the console output of /tmp/opencode/sync_bench_cfg.py; the raw stdout was not archived. 16 requests/level, 128 output tokens, temperature 0, thinking disabled (vLLM via chat_template_kwargs, framework by default). TTFT is a 1-token completion proxy. TPOT = (p50_latency - TTFT) / (tokens - 1).",
+  "protocol": {
+    "streaming": false,
+    "requests_per_level": 16,
+    "input_tokens": "short prompt (not fixed-length)",
+    "output_tokens": 128,
+    "temperature": 0.0,
+    "thinking": false,
+    "concurrency_levels": [
+      1,
+      4,
+      16
+    ],
+    "ttft_proxy_ms": "median latency of 6 one-token completions"
+  },
+  "vllm": {
+    "endpoint": "http://127.0.0.1:8003",
+    "model": "qwen3",
+    "weights": "HF safetensors FP16",
+    "tensor_parallel_size": 1,
+    "max_model_len": 4096,
+    "ttft_proxy_ms": 30.9,
+    "sweep": [
+      {
+        "concurrency": 1,
+        "aggregate_tok_s": 121.87,
+        "p50_ms": 640.6,
+        "p99_ms": 727.3,
+        "requests": 16,
+        "errors": 0
+      },
+      {
+        "concurrency": 4,
+        "aggregate_tok_s": 394.81,
+        "p50_ms": 769.5,
+        "p99_ms": null,
+        "requests": 16,
+        "errors": 0
+      },
+      {
+        "concurrency": 16,
+        "aggregate_tok_s": 1138.13,
+        "p50_ms": 1093.1,
+        "p99_ms": null,
+        "requests": 16,
+        "errors": 0
+      }
+    ]
+  },
+  "framework": {
+    "model": "qwen3-1.7b",
+    "weights": "F16 GGUF",
+    "endpoint": "http://127.0.0.1:8002",
+    "ttft_proxy_ms": 13.1,
+    "sweep": [
+      {
+        "concurrency": 1,
+        "aggregate_tok_s": 107.4,
+        "p50_ms": 537.2,
+        "p99_ms": 670.0,
+        "requests": 16,
+        "errors": 0
+      },
+      {
+        "concurrency": 4,
+        "aggregate_tok_s": 100.0,
+        "p50_ms": null,
+        "p99_ms": null,
+        "requests": 16,
+        "errors": 0
+      },
+      {
+        "concurrency": 16,
+        "aggregate_tok_s": 103.4,
+        "p50_ms": 4979.0,
+        "p99_ms": null,
+        "requests": 16,
+        "errors": 0
+      }
+    ]
+  },
+  "status": "superseded (2026-10-28)",
+  "superseded_by": "fixed_length_result.json",
+  "correction": "The original run used a prompt that hit EOS at ~59 completion tokens; TPOT was computed by dividing a 537 ms p50 by 127 tokens. Fixed-length runs (all 128 tokens, finish_reason=length) give framework ITL 8.64 ms vs vLLM 7.60 ms."
+}

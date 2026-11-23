@@ -1,0 +1,196 @@
+{
+  "schema": "metainfer-ascend-fixed-length-v1",
+  "measured_at": "2026-10-27/28",
+  "host": "Ascend 910C, 1 card / 2 chips, CANN 9.2.0",
+  "protocol": {
+    "prompt": "Write the integers from 1 to 500 in order, separated by single spaces. Do not stop early and do not add any other text.",
+    "max_tokens": 128,
+    "requests_per_level": 16,
+    "temperature": 0.0,
+    "thinking": false,
+    "finish_reason": "length (all requests, all levels)",
+    "ttft_stream_ms": "time to first non-empty delta.content chunk",
+    "itl_ms": "median inter-token interval between content chunks",
+    "tpot_slope_ms": "linear slope of latency vs completion_tokens over max_tokens 16/32/64/128/256",
+    "prompt_tokens_framework": 66,
+    "prompt_tokens_vllm": 43,
+    "template_note": "Framework chat_template.cpp uses <|fim_prefix|>/<|fim_middle|> placeholders (encoded as ordinary text) instead of <|im_start|>/<|im_end|>; the same text is 43 tokens in vLLM. Prefill difference is ~2 ms and makes the framework TTFT advantage conservative."
+  },
+  "vllm_ascend": {
+    "model": "Qwen3-1.7B HF FP16, TP=1, max-model-len 4096",
+    "ttft_stream_ms": 32.3,
+    "ttft_proxy_ms": 29.6,
+    "tpot_itl_ms": 7.6,
+    "decode_slope_ms": [
+      8.11,
+      7.88,
+      7.66,
+      7.36
+    ],
+    "non_stream": {
+      "c1": {
+        "tps": 131.44,
+        "p50_ms": 956.3,
+        "p99_ms": 1086.1
+      },
+      "c4": {
+        "tps": 410.93
+      },
+      "c16": {
+        "tps": 1294.72,
+        "p50_ms": 1559.2,
+        "p99_ms": 1576.0
+      }
+    },
+    "stream": {
+      "c1": {
+        "tps": 127.67,
+        "ttft_p50_ms": 32.3,
+        "itl_p50_ms": 7.6
+      },
+      "c4": {
+        "tps": 420.6,
+        "ttft_p50_ms": 93.8,
+        "itl_p50_ms": 8.44
+      },
+      "c16": {
+        "tps": 959.87,
+        "ttft_p50_ms": 367.6,
+        "itl_p50_ms": 9.21
+      }
+    }
+  },
+  "metainfer_iter4_single": {
+    "model": "Qwen3-1.7B F16 GGUF, single chip, B=1",
+    "ttft_stream_ms": 14.6,
+    "ttft_proxy_ms": 12.1,
+    "tpot_itl_ms": 8.64,
+    "decode_slope_ms": [
+      9.06,
+      8.62,
+      8.72,
+      8.97
+    ],
+    "non_stream": {
+      "c1": {
+        "tps": 113.67,
+        "p50_ms": 1119.9,
+        "p99_ms": 1201.5
+      },
+      "c4": {
+        "tps": 115.21,
+        "p50_ms": 4430.9
+      },
+      "c16": {
+        "tps": 113.69,
+        "p50_ms": 9723.1,
+        "p99_ms": 18007.9
+      }
+    },
+    "stream": {
+      "c1": {
+        "tps": 112.64,
+        "ttft_p50_ms": 14.6,
+        "itl_p50_ms": 8.64
+      },
+      "c4": {
+        "tps": 114.48,
+        "ttft_p50_ms": 2232.5,
+        "itl_p50_ms": 8.44
+      },
+      "c16": {
+        "tps": 113.91,
+        "ttft_p50_ms": 8395.6,
+        "itl_p50_ms": 8.47
+      }
+    }
+  },
+  "metainfer_ext_2replica_proxy": {
+    "topology": "1 replica per chip (2 total), TCP round-robin proxy on :8000",
+    "non_stream": {
+      "c1": {
+        "tps": 107.01,
+        "p50_ms": 1100.9
+      },
+      "c4": {
+        "tps": 228.54,
+        "p50_ms": 2220.3
+      },
+      "c16": {
+        "tps": 215.56,
+        "p50_ms": 5251.2,
+        "p99_ms": 9494.1
+      }
+    },
+    "stream": {
+      "c1": {
+        "tps": 115.08,
+        "ttft_p50_ms": 15.0,
+        "itl_p50_ms": 8.19
+      },
+      "c4": {
+        "tps": 229.84,
+        "ttft_p50_ms": 1089.6,
+        "itl_p50_ms": 8.1
+      },
+      "c16": {
+        "tps": 239.79,
+        "ttft_p50_ms": 3749.3,
+        "itl_p50_ms": 8.08
+      }
+    }
+  },
+  "metainfer_ext_4replica_proxy": {
+    "topology": "2 replicas per chip (4 total), TCP round-robin proxy on :8000",
+    "non_stream": {
+      "c1": {
+        "tps": 107.48,
+        "p50_ms": 1138.7
+      },
+      "c4": {
+        "tps": 291.14,
+        "p50_ms": 1732.6
+      },
+      "c16": {
+        "tps": 289.79,
+        "p50_ms": 4362.9,
+        "p99_ms": 7064.8
+      }
+    },
+    "stream": {
+      "c1": {
+        "tps": 111.21,
+        "ttft_p50_ms": 15.1,
+        "itl_p50_ms": 8.28
+      },
+      "c4": {
+        "tps": 289.5,
+        "ttft_p50_ms": 21.3,
+        "itl_p50_ms": 13.31
+      },
+      "c16": {
+        "tps": 292.85,
+        "ttft_p50_ms": 2602.0,
+        "itl_p50_ms": 13.26
+      }
+    }
+  },
+  "metainfer_ext_6replica_direct": {
+    "topology": "3 replicas per chip (6 total), client round-robin, no proxy",
+    "stream_c16": {
+      "tps": 314.5,
+      "ttft_p50_ms": 2367.4,
+      "itl_p50_ms": 18.23
+    }
+  },
+  "ratios_vs_vllm_stream_c1": {
+    "tps": 0.88,
+    "ttft": 0.45,
+    "tpot_itl": 1.14
+  },
+  "notes": [
+    "The 14:05 draft reported framework p50 537 ms / TPOT 4.13 ms; that request stopped at ~59 tokens (EOS) and TPOT incorrectly divided by 127.",
+    "All measurements in this file use a fixed-length prompt and finish_reason=length.",
+    "The framework SSE and multi-replica proxy were added after iteration 4; the core is still B=1."
+  ]
+}

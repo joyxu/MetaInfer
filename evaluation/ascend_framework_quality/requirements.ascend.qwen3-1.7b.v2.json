@@ -1,0 +1,30 @@
+{
+  "task_type": "gen-cpp-infer-framework",
+  "label": "ascend-qwen3-1.7b-v2-quality-2",
+  "raw_request": "Generate a purpose-built Qwen3-1.7B C++ inference server for a single Ascend 910C NPU (CANN, A3/DAV_2201), F16 GGUF weights, OpenAI-compatible HTTP API, with Paged KV cache and continuous batching.",
+  "target_model": "/mnt/workspace/models/Qwen3-1.7B/qwen3-1.7b-f16.gguf",
+  "weight_format": "F16 GGUF",
+  "target_hardware": "Ascend 910C",
+  "cpp_standard": "C++17",
+  "build_constraints": "Use CMake; no network downloads; use system CANN libraries (ACL / aclnn / Ascend C) only; single NPU; build via the system-owned build.sh. CANN toolkit root is /home/developer/Ascend (ascend-toolkit/latest -> cann-9.2.0).",
+  "num_layers": 28,
+  "features": [
+    "paged_kv_cache",
+    "continuous_batching"
+  ],
+  "kv_block_size": 16,
+  "kv_capacity_policy": "full_context_per_request",
+  "max_total_cached_tokens": 0,
+  "max_concurrency": 16,
+  "max_context_length": 4096,
+  "perf_target": "Throughput",
+  "perf_reference": "vLLM",
+  "perf_min_ratio": 0.5,
+  "perf_min_tokens_per_second": 600,
+  "perf_max_error_rate": 0.0,
+  "perf_concurrency": 16,
+  "perf_input_tokens": 128,
+  "perf_output_tokens": 128,
+  "max_iterations": "7",
+  "extra_notes": "QUALITY FOLLOW-UP ITERATION 7. Read /mnt/workspace/runs/v2/workspace/007/V7_QUALITY_FOLLOWUP.md. Do NOT add architecture/capabilities. This iteration closes iteration-6 review issues: explicit AscendDevice::shutdown() before exit while CANN libs are alive (fixes MALLOC_PERTURB-only static-teardown UAF); bpe_pretokenizer curly-apostrophe hex-escape fix; retain joinable SignalWaiter/single-owner teardown/atomic ready/max_observed monotonic/G5/G15-G17. Baseline: iteration 6 success; E 418.87 tok/s c=16, 0 errors; fixed 128/128 ~845-860 tok/s; G14 759.4 tok/s. C_test must keep 12 suites + numeric 11/11. Remaining quality backlog (G18 queue/OOM/100-request soak, banner labels) is advisory unless implemented."
+}
