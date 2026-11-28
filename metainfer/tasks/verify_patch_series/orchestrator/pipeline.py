@@ -134,7 +134,7 @@ class Pipeline:
         the event stream is scanned post-hoc and violations fail the
         phase."""
         kernel = str(self.contract.get("kernel_source", ""))
-        wt_root = str(self.cfg.state_dir / "wt")
+        wt_root_local = str(self.cfg.state_dir / "wt")
         blob = json.dumps(
             {"events": result.events, "text": result.final_text},
             default=str,
@@ -146,9 +146,15 @@ class Pipeline:
             f"git -C {kernel} checkout",
             f"git -C {kernel} reset",
             f"git -C {kernel} worktree",
-            wt_root + "/",
+            wt_root_local + "/",
             "git push",
         ]
+        # ssh mode: agents must not bypass the oracle by reaching the
+        # gate host themselves.
+        for key in ("remote_host", "remote_ssh_command"):
+            value = str(self.contract.get(key) or "")
+            if value:
+                forbidden.append(value)
         for needle in forbidden:
             if needle in blob:
                 return f"forbidden command pattern detected: {needle!r}"
@@ -424,13 +430,19 @@ class Pipeline:
         """Run the ladder; on infra faults run ONE bounded diagnosis and
         retry once.  Returns the oracle report, or None when the ladder
         could not run at all."""
+        # Worktrees live next to the tree being verified: local state_dir
+        # in local mode, the contract's remote workdir in ssh mode.
+        if self.contract.get("remote_mode") == "ssh":
+            wt_root: Path = Path(self.contract["remote_workdir"]) / str(n)
+        else:
+            wt_root = self.cfg.state_dir / "wt" / str(n)
         attempt = 0
         while True:
             attempt += 1
             runner = GateRunner(
                 self.contract,
                 logs_dir=logs_dir,
-                worktree_root=self.cfg.state_dir / "wt" / str(n),
+                worktree_root=wt_root,
                 repro_script=repro_script,
             )
             try:

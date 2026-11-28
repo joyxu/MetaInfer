@@ -104,21 +104,23 @@ def test_regression_gate_flags_unrelated_dtb_change(tmp_path: Path):
     """A dtb that changes with NO touched input near it is a finding."""
     fix, contract, runner, logs_dir = _runner(tmp_path)
 
-    original_same = GateRunner._same_bytes
+    original_inv = GateRunner._dtb_inventory
 
-    def fake_same(a: Path, b: Path) -> bool:
+    def fake_inv(self, wt):
+        inv = original_inv(self, wt)
         # pretend vendor/board-c.dtb drifted although the series touches
         # nothing outside arch/arm64/boot/dts/{Makefile,board-b.dts} and
         # nothing at all inside vendor/ → must surface as unexpected
-        if a.name == "board-c.dtb":
-            return False
-        return original_same(a, b)
+        key = "arch/arm64/boot/dts/vendor/board-c.dtb"
+        if str(wt).endswith("patched") and key in inv:
+            inv[key] = "0" * 64
+        return inv
 
-    GateRunner._same_bytes = staticmethod(fake_same)
+    GateRunner._dtb_inventory = fake_inv
     try:
         report = runner.run()
     finally:
-        GateRunner._same_bytes = staticmethod(original_same)
+        GateRunner._dtb_inventory = original_inv
 
     reg = _stage(report, "C5_regression")
     assert reg["passed"] is False
@@ -202,7 +204,7 @@ def test_worktrees_recreated_between_runs(tmp_path: Path):
     )
     fix, contract, runner, logs_dir = _runner(tmp_path, repro_script=script)
     runner.run()
-    patched = runner.wt_patched
+    patched = Path(runner.wt_patched)
     (patched / "arch" / "arm64" / "boot" / "dts" / "board-a.dts").write_text(
         "tampered", encoding="utf-8",
     )

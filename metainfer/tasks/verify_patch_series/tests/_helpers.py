@@ -92,6 +92,59 @@ exit 0
 """
 
 
+def remote_fixture_script(root: str) -> str:
+    """Bash script that builds the tiny kernel repo + series on a REMOTE
+    host.  Mirrors :func:`make_kernel_repo` exactly (same file content,
+    same commit structure) so remote-mode results equal local ones.
+
+    Run it via ``transport.run_stdin(["bash", "-s"], script, "/")`` with
+    the root path as $1.
+    """
+    return f"""set -eu
+ROOT="$1"
+rm -rf "$ROOT"
+mkdir -p "$ROOT/kernel/arch/arm64/boot/dts/vendor" "$ROOT/series"
+cd "$ROOT/kernel"
+cat > Makefile <<'MK'
+all: dtbs
+
+dtbs:
+\t@find arch -name "*.dts" 2>/dev/null | while read f; do cp "$$f" "$${{f%.dts}}.dtb"; done; true
+.PHONY: all dtbs
+MK
+cat > arch/arm64/boot/dts/Makefile <<'MK'
+dtb-y += board-a.dtb
+always := $(dtb-y)
+MK
+cat > arch/arm64/boot/dts/board-a.dts <<'DTS'
+{ _BOARD_A.rstrip() }
+DTS
+cat > arch/arm64/boot/dts/vendor/board-c.dts <<'DTS'
+{ _BOARD_C.rstrip() }
+DTS
+git init -q -b main
+git config user.email test@test
+git config user.name Test
+git add -A
+git commit -q -m "base: board-a only"
+git rev-parse HEAD > "$ROOT/base_commit"
+cat > arch/arm64/boot/dts/board-b.dts <<'DTS'
+{ _BOARD_B.rstrip() }
+DTS
+cat > arch/arm64/boot/dts/Makefile <<'MK'
+dtb-y += board-a.dtb
+dtb-y += board-b.dtb
+always := $(dtb-y)
+MK
+git add -A
+git diff --cached > "$ROOT/series/0001-add-board-b.patch"
+git reset -q HEAD
+git checkout -q -- .
+rm -f arch/arm64/boot/dts/board-b.dts
+test -s "$ROOT/series/0001-add-board-b.patch"
+"""
+
+
 def _git(cwd: Path, *args: str) -> str:
     proc = subprocess.run(
         ["git", "-C", str(cwd), *args],

@@ -13,9 +13,16 @@ Six stages, cheap-first (see form.yaml for the axes):
                       unavailable; violations are COMPARED vs base)
 * ``C4_extra``      — frozen post-check commands pass on the patched tree
 * ``C5_regression`` — build artifacts for boards the series does NOT
-                      touch must be byte-identical to base
+                      touch must be identical to base (hash inventory)
 * ``C6_claim``      — the claimed problem FAILS on base and PASSES on
                       patched
+
+Remote mode: every command goes through the transport
+(:mod:`.transport`) — :class:`LocalTransport` by default,
+:class:`SshTransport` when the contract says ``remote_mode=ssh``.  All
+evidence (command output, parsed reports) is captured through the
+transport and written to the LOCAL logs dir, so the review and
+attribution agents always read local files.
 
 Outputs (written under ``logs_dir``):
 
@@ -34,13 +41,16 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import shlex
-import shutil
-import subprocess
+import re
 import time
-from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional
+
+from .transport import (
+    CmdResult,
+    LocalTransport,
+    build_transport,
+)
 
 STAGES = ["C1_apply", "C2_build", "C3_schema", "C4_extra", "C5_regression", "C6_claim"]
 
@@ -49,6 +59,8 @@ BUILD_TIMEOUT_S = 3600
 SCHEMA_TIMEOUT_S = 3600
 EXTRA_TIMEOUT_S = 1800
 REPRO_TIMEOUT_S = 1800
+WORKTREE_TIMEOUT_S = 900
+HISTORY_TIMEOUT_S = 300
 
 # Markers that mean "dtbs_check could not run because dtschema is not
 # installed", as opposed to "dtbs_check ran and reported violations".
@@ -59,40 +71,11 @@ _DTSCHEMA_MISSING_MARKERS = (
     "dt_binding_check",
 )
 
+_SHA256_LINE = re.compile(r"^([0-9a-f]{64})\s\s(.*)$")
+
 
 class GateInfraError(RuntimeError):
     """The gate ladder itself could not run (environment/infra fault)."""
-
-
-@dataclass
-class CmdResult:
-    rc: int
-    stdout: str
-    stderr: str
-    cmd: List[str]
-    cwd: Optional[Path] = None
-
-
-def _run_cmd(
-    cmd: List[str],
-    cwd: Path,
-    timeout_s: int,
-    env: Optional[Dict[str, str]] = None,
-) -> CmdResult:
-    """Run one command, capture everything. Never raises on rc != 0."""
-    merged = dict(os.environ)
-    if env:
-        merged.update(env)
-    try:
-        proc = subprocess.run(
-            cmd, cwd=str(cwd), capture_output=True, text=True,
-            timeout=timeout_s, env=merged,
-        )
-        return CmdResult(proc.returncode, proc.stdout, proc.stderr, cmd, cwd)
-    except subprocess.TimeoutExpired as exc:
-        return CmdResult(124, exc.stdout or "", exc.stderr or "", cmd, cwd)
-    except OSError as exc:
-        return CmdResult(127, "", str(exc), cmd, cwd)
 
 
 def _atomic_write_json(path: Path, data: Dict[str, Any]) -> None:
@@ -107,7 +90,7 @@ def _write_log(logs_dir: Path, name: str, result: CmdResult) -> str:
     logs_dir.mkdir(parents=True, exist_ok=True)
     path = logs_dir / name
     header = (
-        f"# cmd: {shlex.join(result.cmd)}\n"
+        f"# cmd: {' '.join(result.cmd)}\n"
         f"# cwd: {result.cwd}\n"
         f"# rc: {result.rc}\n"
     )
@@ -123,9 +106,9 @@ class GateRunner:
     """Executes the six-gate ladder for one iteration.
 
     ``contract`` is the frozen contract (see :mod:`..contract`).  All
-    worktrees are created under ``worktree_root`` (inside state_dir, out
-    of agents' reach) and re-created from the frozen base commit on
-    every run.
+    worktrees are created under ``worktree_root`` — a LOCAL path in
+    local mode, a REMOTE path in ssh mode — and re-created from the
+    frozen base commit on every run.
     """
 
     def __init__(
@@ -136,17 +119,28 @@ class GateRunner:
         worktree_root: Path,
         repro_script: Optional[Path] = None,
         jobs: Optional[int] = None,
+        transport: Optional[Any] = None,
     ) -> None:
         self.c = contract
         self.logs_dir = Path(logs_dir)
-        self.wt_root = Path(worktree_root)
+        self.worktree_root = worktree_root
         self.repro_script = Path(repro_script) if repro_script else None
         self.jobs = jobs or (os.cpu_count() or 4)
+        self.transport = transport or build_transport(contract)
         # Filled by _ensure_worktrees.
-        self.wt_base: Optional[Path] = None
-        self.wt_patched: Optional[Path] = None
+        self.wt_base: Optional[str] = None
+        self.wt_patched: Optional[str] = None
         # Changed files, evidence of C1.
         self.changed_files: List[str] = []
+
+    # ------------------------------------------------------------------ #
+    # Command helper (transport-backed)
+    # ------------------------------------------------------------------ #
+
+    def _run(self, cmd: List[str], cwd: Path, timeout_s: int,
+             env: Optional[Dict[str, str]] = None) -> CmdResult:
+        return self.transport.run(cmd, cwd=cwd, timeout_s=timeout_s,
+                                  env=env)
 
     # ------------------------------------------------------------------ #
     # Public entry
@@ -164,6 +158,8 @@ class GateRunner:
         report: Dict[str, Any] = {
             "schema_version": 1,
             "started_at": started,
+            "transport": "ssh" if getattr(self.transport, "remote", False)
+                         else "local",
             "contract_base_commit": self.c.get("base_commit"),
             "stages": stages,
         }
@@ -199,42 +195,46 @@ class GateRunner:
     # ------------------------------------------------------------------ #
 
     def _ensure_worktrees(self) -> None:
-        """(Re-)create base and patched worktrees from the frozen commit."""
-        kernel = Path(self.c["kernel_source"])
+        """(Re-)create base and patched worktrees from the frozen commit.
+
+        The worktrees live under ``worktree_root`` which may be a REMOTE
+        path when the transport is SSH; cleanup therefore goes through
+        the transport (``rm -rf``) instead of a local rmtree.
+        """
+        kernel = str(self.c["kernel_source"])
         commit = self.c["base_commit"]
         for name in ("base", "patched"):
-            wt = self.wt_root / name
-            if wt.exists():
-                shutil.rmtree(wt, ignore_errors=True)
+            wt = f"{self.worktree_root}/{name}"
+            self._run(["rm", "-rf", wt], Path(self.worktree_root),
+                      WORKTREE_TIMEOUT_S)
         # Drop any stale worktree registrations for these paths.
-        _run_cmd(["git", "-C", str(kernel), "worktree", "prune"],
-                 kernel, 60)
+        self._run(["git", "-C", kernel, "worktree", "prune"],
+                  Path(kernel), WORKTREE_TIMEOUT_S)
         self.wt_base = self._add_worktree(kernel, commit, "base")
         self.wt_patched = self._add_worktree(kernel, commit, "patched")
 
-    def _add_worktree(self, kernel: Path, commit: str, name: str) -> Path:
-        assert self.wt_base is not None or name == "base"
-        wt = self.wt_root / name
-        self.wt_root.mkdir(parents=True, exist_ok=True)
-        res = _run_cmd(
-            ["git", "-C", str(kernel), "worktree", "add", "--detach",
-             "--no-checkout", str(wt), commit],
-            kernel, 600,
+    def _add_worktree(self, kernel: str, commit: str, name: str) -> str:
+        wt = f"{self.worktree_root}/{name}"
+        res = self._run(
+            ["git", "-C", kernel, "worktree", "add", "--detach",
+             "--no-checkout", wt, commit],
+            Path(kernel), WORKTREE_TIMEOUT_S,
         )
         if res.rc != 0:
             raise GateInfraError(
                 f"git worktree add {name} failed: {res.stderr.strip()}"
             )
-        # A bare --no-checkout then checkout keeps large trees lazy where
-        # supported; fall back to a normal add when the fast path fails.
-        res = _run_cmd(["git", "-C", str(wt), "checkout", commit], wt, 600)
+        res = self._run(["git", "-C", wt, "checkout", commit], Path(wt),
+                        WORKTREE_TIMEOUT_S)
         if res.rc != 0:
-            shutil.rmtree(wt, ignore_errors=True)
-            _run_cmd(["git", "-C", str(kernel), "worktree", "prune"], kernel, 60)
-            res = _run_cmd(
-                ["git", "-C", str(kernel), "worktree", "add", "--detach",
-                 str(wt), commit],
-                kernel, 600,
+            self._run(["rm", "-rf", wt], Path(self.worktree_root),
+                      WORKTREE_TIMEOUT_S)
+            self._run(["git", "-C", kernel, "worktree", "prune"],
+                      Path(kernel), WORKTREE_TIMEOUT_S)
+            res = self._run(
+                ["git", "-C", kernel, "worktree", "add", "--detach",
+                 wt, commit],
+                Path(kernel), WORKTREE_TIMEOUT_S,
             )
             if res.rc != 0:
                 raise GateInfraError(
@@ -254,13 +254,13 @@ class GateRunner:
 
     def _stage_apply(self) -> Dict[str, Any]:
         assert self.wt_patched is not None
+        wt = self.wt_patched
         stage: Dict[str, Any] = {"id": "C1_apply", "name": "apply",
                                   "evidence_files": []}
         for pf in self.c["patch_files"]:
-            res = _run_cmd(
-                ["git", "-C", str(self.wt_patched), "apply", "--check",
-                 str(Path(pf))],
-                self.wt_patched, APPLY_TIMEOUT_S,
+            res = self._run(
+                ["git", "-C", wt, "apply", "--check", pf],
+                Path(wt), APPLY_TIMEOUT_S,
             )
             if res.rc != 0:
                 stage["evidence_files"].append(
@@ -273,11 +273,10 @@ class GateRunner:
                             f"({Path(pf).name})",
                 )
                 return stage
-        # Apply for real and record the changed file set.
         for pf in self.c["patch_files"]:
-            res = _run_cmd(
-                ["git", "-C", str(self.wt_patched), "apply", str(Path(pf))],
-                self.wt_patched, APPLY_TIMEOUT_S,
+            res = self._run(
+                ["git", "-C", wt, "apply", pf],
+                Path(wt), APPLY_TIMEOUT_S,
             )
             if res.rc != 0:
                 stage["evidence_files"].append(
@@ -286,9 +285,9 @@ class GateRunner:
                 stage.update(passed=False, failed_patch=str(pf),
                              summary="git apply --check passed but apply failed")
                 return stage
-        status = _run_cmd(
-            ["git", "-C", str(self.wt_patched), "status", "--porcelain"],
-            self.wt_patched, APPLY_TIMEOUT_S,
+        status = self._run(
+            ["git", "-C", wt, "status", "--porcelain"],
+            Path(wt), APPLY_TIMEOUT_S,
         )
         changed = []
         for line in status.stdout.splitlines():
@@ -304,13 +303,22 @@ class GateRunner:
         )
         stage["evidence_files"].append(
             _write_log(self.logs_dir, "gate-apply-status.log", status))
+        # Archaeology material for the historian (essential in ssh mode,
+        # where the kernel tree is not readable from the agent host):
+        # the oneline history of the files this series touches.
+        history = self._run(
+            ["git", "-C", str(self.c["kernel_source"]), "log",
+             "--oneline", "-n", "50", "--", *self.changed_files],
+            Path(str(self.c["kernel_source"])), HISTORY_TIMEOUT_S,
+        )
+        stage["evidence_files"].append(
+            _write_log(self.logs_dir, "gate-history.log", history))
         return stage
 
-    def _build_one(self, wt: Path, label: str) -> CmdResult:
-        assert wt is not None
-        cmd = ["make", "-C", str(wt), f"-j{self.jobs}",
+    def _build_one(self, wt: str, label: str) -> CmdResult:
+        cmd = ["make", "-C", wt, f"-j{self.jobs}",
                *self.c.get("build_targets", ["dtbs"])]
-        res = _run_cmd(cmd, wt, BUILD_TIMEOUT_S, env=self._make_env())
+        res = self._run(cmd, Path(wt), BUILD_TIMEOUT_S, env=self._make_env())
         _write_log(self.logs_dir, f"gate-build-{label}.log", res)
         return res
 
@@ -336,12 +344,12 @@ class GateRunner:
         )
         return stage
 
-    def _run_schema(self, wt: Path, label: str) -> CmdResult:
-        cmd = ["make", "-C", str(wt), f"-j{self.jobs}", "dtbs_check"]
+    def _run_schema(self, wt: str, label: str) -> CmdResult:
+        cmd = ["make", "-C", wt, f"-j{self.jobs}", "dtbs_check"]
         schema_files = self.c.get("dt_schema_files") or []
         if schema_files:
             cmd.append(f"DT_SCHEMA_FILES={' '.join(schema_files)}")
-        res = _run_cmd(cmd, wt, SCHEMA_TIMEOUT_S, env=self._make_env())
+        res = self._run(cmd, Path(wt), SCHEMA_TIMEOUT_S, env=self._make_env())
         _write_log(self.logs_dir, f"gate-schema-{label}.log", res)
         return res
 
@@ -352,10 +360,12 @@ class GateRunner:
         def norm(line: str) -> str:
             # Normalize the worktree path so base/patched outputs are
             # comparable: only the repo-relative part matters.
-            if res.cwd and res.cwd.name in line:
-                idx = line.find(res.cwd.name)
-                if idx >= 0:
-                    line = line[idx + len(res.cwd.name) + 1:]
+            if res.cwd:
+                for marker in ("wt-base", "wt-patched", "base", "patched"):
+                    idx = line.find(marker)
+                    if idx >= 0:
+                        line = line[idx + len(marker):].lstrip("/").lstrip()
+                        break
             return " ".join(line.split())
 
         out: List[str] = []
@@ -374,7 +384,7 @@ class GateRunner:
         # normal guidance text, so require it near a missing/need word.
         if "dtschema" in blob or "dt-validate" in blob:
             for marker in ("not found", "not installed", "no module named",
-                           "can't find", "cannot find", "install"):
+                            "can't find", "cannot find", "install"):
                 if marker in blob:
                     return True
         return False
@@ -393,7 +403,7 @@ class GateRunner:
         patched_res = self._run_schema(self.wt_patched, "patched")
         if self._dtschema_missing(base_res) and self._dtschema_missing(patched_res):
             stage.update(skipped=True, passed=True,
-                         reason="dtschema not installed on this host; "
+                         reason="dtschema not installed on the gate host; "
                                 "contract allows advisory skip")
             return stage
         base_v = self._schema_violations(base_res)
@@ -420,7 +430,7 @@ class GateRunner:
             return stage
         failures: List[str] = []
         for i, raw in enumerate(cmds, 1):
-            res = _run_cmd(["bash", "-lc", raw], self.wt_patched,
+            res = self._run(["bash", "-lc", raw], Path(self.wt_patched),
                            EXTRA_TIMEOUT_S, env=self._make_env())
             name = _write_log(self.logs_dir, f"gate-extra-{i}.log", res)
             stage["evidence_files"].append(name)
@@ -433,48 +443,6 @@ class GateRunner:
         )
         return stage
 
-    def _dtb_map(self, wt: Path) -> Dict[str, Path]:
-        """Map repo-relative .dtb paths to files under the worktree."""
-        arch = self.c.get("arch", "arm64")
-        dts_root = wt / "arch" / arch / "boot" / "dts"
-        out: Dict[str, Path] = {}
-        if not dts_root.is_dir():
-            return out
-        for p in dts_root.rglob("*.dtb"):
-            out[str(p.relative_to(wt))] = p
-        return out
-
-    def _stage_regression(self) -> Dict[str, Any]:
-        stage: Dict[str, Any] = {"id": "C5_regression", "name": "regression",
-                                 "evidence_files": []}
-        assert self.wt_base is not None and self.wt_patched is not None
-        base_map = self._dtb_map(self.wt_base)
-        patched_map = self._dtb_map(self.wt_patched)
-        unexpected: List[str] = []
-        identical = 0
-        expected_changes: List[str] = []
-        for rel, patched_file in sorted(patched_map.items()):
-            base_file = base_map.get(rel)
-            if base_file is not None and self._same_bytes(base_file, patched_file):
-                identical += 1
-                continue
-            if self._dtb_is_expected_change(rel):
-                expected_changes.append(rel)
-            else:
-                unexpected.append(f"{rel} (changed, no DTS source in series)")
-        for rel in sorted(set(base_map) - set(patched_map)):
-            unexpected.append(f"{rel} (missing in patched)")
-        stage["unexpected_changes"] = unexpected
-        stage["expected_changes"] = expected_changes
-        stage["identical_count"] = identical
-        stage["passed"] = not unexpected
-        stage["summary"] = (
-            f"{identical} artifact(s) identical; "
-            f"{len(expected_changes)} expected change(s); "
-            f"{len(unexpected)} unexpected change(s)"
-        )
-        return stage
-
     # Directory-scoped inputs: a change here legitimately rebuilds dtbs
     # in the SAME directory or deeper (the dts Makefile for that vendor
     # dir, a co-located .dtsi, a header next to the board file).
@@ -484,7 +452,7 @@ class GateRunner:
     def _dtb_is_expected_change(self, dtb_rel: str) -> bool:
         """Is this dtb change explainable by the series' file set?
 
-        Rules (deliberately conservative — byte-compare regression only
+        Rules (deliberately conservative — hash-compare regression only
         has bite for dts-tree-scoped series):
 
         * Any changed file OUTSIDE ``arch/<arch>/boot/dts`` (e.g. a
@@ -504,21 +472,72 @@ class GateRunner:
             return True
         if dtb_rel[:-4] + ".dts" in changed:
             return True
-        dtb_dir = str(Path(dtb_rel).parent)
+        dtb_dir = str(PurePosixPath(dtb_rel).parent)
         for c in changed:
             if not c.endswith(self.DTS_INPUT_EXTS):
                 continue
-            c_dir = str(Path(c).parent)
-            if c_dir == dtb_dir or c_dir.startswith(dtb_dir + os.sep):
+            c_dir = str(PurePosixPath(c).parent)
+            if c_dir == dtb_dir or c_dir.startswith(dtb_dir + "/"):
                 return True
         return False
 
-    @staticmethod
-    def _same_bytes(a: Path, b: Path) -> bool:
-        try:
-            return a.read_bytes() == b.read_bytes()
-        except OSError:
-            return False
+    def _dtb_inventory(self, wt: str) -> Dict[str, str]:
+        """Map REPO-RELATIVE .dtb paths to content hashes.
+
+        Runs ``find + sha256sum`` from the worktree ROOT through the
+        transport, so keys line up with ``changed_files`` (also
+        repo-relative, from ``git status --porcelain``) and everything
+        works identically for local and ssh modes — the agent host never
+        needs filesystem access to the gate host.
+        """
+        arch = self.c.get("arch", "arm64")
+        probe = (
+            f"find arch/{arch}/boot/dts -name '*.dtb' "
+            f"-exec sha256sum {{}} + 2>/dev/null; true"
+        )
+        res = self._run(["bash", "-c", probe], Path(wt),
+                        BUILD_TIMEOUT_S)
+        out: Dict[str, str] = {}
+        for line in res.stdout.splitlines():
+            m = _SHA256_LINE.match(line.strip())
+            if not m:
+                continue
+            digest, path = m.group(1), m.group(2).strip()
+            rel = path[2:] if path.startswith("./") else path
+            if rel:
+                out[rel] = digest
+        return out
+
+    def _stage_regression(self) -> Dict[str, Any]:
+        stage: Dict[str, Any] = {"id": "C5_regression", "name": "regression",
+                                 "evidence_files": []}
+        assert self.wt_base is not None and self.wt_patched is not None
+        base_map = self._dtb_inventory(self.wt_base)
+        patched_map = self._dtb_inventory(self.wt_patched)
+        unexpected: List[str] = []
+        identical = 0
+        expected_changes: List[str] = []
+        for rel, patched_hash in sorted(patched_map.items()):
+            base_hash = base_map.get(rel)
+            if base_hash is not None and base_hash == patched_hash:
+                identical += 1
+                continue
+            if self._dtb_is_expected_change(rel):
+                expected_changes.append(rel)
+            else:
+                unexpected.append(f"{rel} (changed, no DTS source in series)")
+        for rel in sorted(set(base_map) - set(patched_map)):
+            unexpected.append(f"{rel} (missing in patched)")
+        stage["unexpected_changes"] = unexpected
+        stage["expected_changes"] = expected_changes
+        stage["identical_count"] = identical
+        stage["passed"] = not unexpected
+        stage["summary"] = (
+            f"{identical} artifact(s) identical; "
+            f"{len(expected_changes)} expected change(s); "
+            f"{len(unexpected)} unexpected change(s)"
+        )
+        return stage
 
     def _stage_claim(self) -> Dict[str, Any]:
         """The claim gate: repro must FAIL on base and PASS on patched."""
@@ -530,7 +549,7 @@ class GateRunner:
             base_res = self._run_repro_lines(recipe, self.wt_base)
             patched_res = self._run_repro_lines(recipe, self.wt_patched)
             origin = "contract"
-        elif self.repro_script is not None and self.repro_script.exists():
+        elif self.repro_script is not None and Path(self.repro_script).exists():
             base_res = self._run_repro_script(self.repro_script, self.wt_base)
             patched_res = self._run_repro_script(self.repro_script, self.wt_patched)
             origin = "agent-derived"
@@ -564,29 +583,31 @@ class GateRunner:
             stage["summary"] = "claim verified: fails on base, passes on patched"
         return stage
 
-    def _run_repro_lines(self, lines: List[str], wt: Path) -> CmdResult:
+    def _run_repro_lines(self, lines: List[str], wt: str) -> CmdResult:
         env = self._make_env()
         # Run each line; overall rc = first failing line, else last rc.
         last: Optional[CmdResult] = None
         for raw in lines:
-            last = _run_cmd(["bash", "-lc", raw], wt, REPRO_TIMEOUT_S,
-                            env=env)
+            last = self._run(["bash", "-lc", raw], Path(wt),
+                             REPRO_TIMEOUT_S, env=env)
             if last.rc != 0:
                 return last
         assert last is not None
         return last
 
-    def _run_repro_script(self, script: Path, wt: Path) -> CmdResult:
+    def _run_repro_script(self, script: Path, wt: str) -> CmdResult:
         # The script runs INSIDE the tree under test: its working
         # directory IS the tree being exercised, so relative paths can
-        # never target the wrong tree. BASE_TREE / PATCHED_TREE are
-        # exported as cross-reference only.
+        # never target the wrong tree.  The script body is piped through
+        # the transport (``bash -s``), which works for both local and
+        # ssh modes without any file staging.
         env = self._make_env()
         env["TREE_UNDER_TEST"] = str(wt)
         env["BASE_TREE"] = str(self.wt_base or wt)
         env["PATCHED_TREE"] = str(self.wt_patched or wt)
-        return _run_cmd(["bash", str(script.resolve())], wt,
-                        REPRO_TIMEOUT_S, env=env)
+        body = Path(script).read_text(encoding="utf-8", errors="replace")
+        return self.transport.run_stdin(["bash", "-s"], body, Path(wt),
+                                        REPRO_TIMEOUT_S, env=env)
 
 
 # --------------------------------------------------------------------------- #

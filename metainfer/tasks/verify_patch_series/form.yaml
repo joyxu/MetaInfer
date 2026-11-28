@@ -85,3 +85,30 @@
   required: false
   default: 5
   form: number
+
+- key: remote_mode
+  question: "Where do the kernel tree and the gates run?"
+  header: "Exec mode"
+  required: false
+  multi: false
+  default: "local (this host)"
+  options:
+    - label: "local (this host)"
+      description: "Kernel tree and gate commands run on this machine"
+    - label: "ssh (remote arm64 server)"
+      description: "MetaInfer stays here; worktrees, build and tests run on a remote host over SSH. Patch/kernel paths below are REMOTE paths."
+
+- key: remote_host
+  question: "SSH target (user@host) for remote mode; ignored in local mode:"
+  header: "SSH host"
+  required: false
+
+- key: remote_ssh_command
+  question: "Full SSH command prefix, overrides remote_host (needed for password hosts, e.g. \"sshpass -p '…' ssh -F /dev/null -o StrictHostKeyChecking=no user@host\"). Credentials stay in requirements.json on this machine only:"
+  header: "SSH command"
+  required: false
+
+- key: remote_workdir
+  question: "Remote scratch dir for oracle worktrees (default ~/.metainfer-vps-wt on the remote host):"
+  header: "Remote workdir"
+  required: false

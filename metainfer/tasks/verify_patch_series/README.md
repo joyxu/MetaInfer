@@ -58,6 +58,39 @@ verdict 的 sha256 —— 与 gen-cpp 的 `stable_candidate.json` 同构。
 - D 门必须先写保守占位 `Verdict: NEEDS_FIX`，最终裁决取最后一行——
   评审中途崩溃不可能留下假 PASS。
 
+## SSH 远程验证模式（本机 MetaInfer + 远端 arm64 server）
+
+契约选 `remote_mode = ssh` 后，职责分离为：
+
+| 本机（MetaInfer 进程 + agent） | 远端 arm64 server（gate host） |
+|---|---|
+| 编排、A/B/D/E/F 各 agent、评审与归因 | 内核树、oracle worktree、全部六门命令 |
+| 证据链（所有 gate-*.log / oracle-report.json 落本地） | 只跑命令，不存任何状态 |
+
+机制要点：
+
+- **transport 抽象**（`oracles/transport.py`）：`LocalTransport` / `SshTransport`
+  可切换；每条门命令经 `cd <远程路径> && export … && <cmd>` 在远端执行，
+  输出经 SSH 通道回流、**本地落盘为证据**——评审与归因 agent 只读本地文件
+- **补丁系列自动取回**：ssh 模式下契约冻结时把系列 `cat` 到
+  `<state_dir>/series-cache/`，planner/reviewer 读本地副本，oracle 用远端原件
+- **复现器经 stdin 远程执行**：`bash -s` 管道传递，无文件暂存
+- **哈希清单式回归**：dtb 对比用 `find + sha256sum` 远端算、本地比
+- **远程考古证据**：C1 附带 `gate-history.log`（改动文件的 oneline 历史），
+  historian 在远端树不可读时仍有归因材料
+- 凭据只进 requirements.json（留在本机），oracle 不存储
+
+验证方式（对着真实 arm64 server 跑机器证明）：
+
+```bash
+METAINFER_VPS_SSH_CMD="sshpass -p '…' ssh -F /dev/null \
+    -o StrictHostKeyChecking=no xuwei@192.168.90.48" \
+python -m pytest metainfer/tasks/verify_patch_series/tests/test_remote_smoke.py -q
+```
+
+已在 1650_48（Ascend ARM64 server）上实际跑通：远程 fixture → 远程契约
+校验 → 六门全过 → mock-agent 全 pipeline → `verified`。
+
 ## 在 1650_48 上使用的现实形态
 
 契约字段对应你现有的工作流：

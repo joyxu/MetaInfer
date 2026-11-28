@@ -72,15 +72,18 @@ def knowledge_route(role: str) -> Dict[str, List[str]]:
 
 
 def render_frozen_contract(contract: Dict[str, Any]) -> str:
+    remote = contract.get("remote_mode") == "ssh"
+    patch_paths = contract.get("agent_patch_files") or contract.get("patch_files", [])
     lines = [
         "# Task requirements (frozen)",
         "",
         "These values were frozen when the task was created. Changing any",
         "of them is a human decision, never yours.",
         "",
-        f"- patch series:        {contract.get('patch_series_path')}",
-        f"- patch files:         {', '.join(Path(p).name for p in contract.get('patch_files', []))}",
-        f"- kernel tree:         {contract.get('kernel_source')} (read-only)",
+        f"- execution mode:      {'SSH remote (gates run on ' + str(contract.get('remote_host')) + ')' if remote else 'local'}",
+        f"- patch series (gate): {contract.get('patch_series_path')}",
+        f"- patch files (yours): {', '.join(Path(p).name for p in patch_paths)}",
+        f"- kernel tree:         {contract.get('kernel_source')} (read-only{'; REMOTE — not readable from here' if remote else ''})",
         f"- frozen base commit:  {contract.get('base_commit')}",
         f"- arch:                {contract.get('arch')}",
         f"- cross prefix:        {contract.get('cross_compile') or '(native)'}",
@@ -90,6 +93,17 @@ def render_frozen_contract(contract: Dict[str, Any]) -> str:
         f"- repro recipe:       {'frozen in contract' if contract.get('frozen_repro_cmd') else 'derive one (B phase)'}",
         "",
     ]
+    if remote:
+        series_hint = [
+            "# Where to read the patches",
+            "",
+            "The series lives on the remote gate host. Your local readable",
+            "copies are under the iteration's state dir series-cache:",
+        ]
+        for p in patch_paths:
+            series_hint.append(f"- {p}")
+        series_hint.append("")
+        return "\n".join(lines) + "\n".join(series_hint)
     return "\n".join(lines)
 
 
@@ -345,6 +359,37 @@ def attribution_prompt(
     logs_dir: Path,
     prev_iter_dir: Optional[Path],
 ) -> str:
+    mission: List[str] = []
+    if contract.get("remote_mode") == "ssh":
+        mission += [
+            "The kernel tree lives on the REMOTE gate host — you cannot run",
+            "git against it from here. Use the oracle's captured",
+            "archaeology evidence instead: `gate-history.log` in the logs",
+            "dir holds the oneline history of every file the series",
+            "touches (sha + subject). Combine it with the oracle logs and",
+            "the patch files themselves. Do not attempt to reach the",
+            "remote host.",
+            "",
+        ]
+    else:
+        mission += [
+            "The kernel tree is READ-ONLY but fully available to you for "
+            "archaeology: `git log`, `git blame`, `git log -S...` on the "
+            "affected files are your tools (read-only, cheap).",
+            "",
+        ]
+    mission += [
+        "Write `attribution.md` in the iteration dir:",
+        "- When/how the problem was introduced (commit, release, binding "
+        "change, hardware quirk — cite the sha).",
+        "- Why it went unnoticed until now (if determinable).",
+        "- The mechanism of the fix in this series, hunk by hunk.",
+        "- Scope: who else is affected by the same root cause.",
+        "",
+        "MACHINE GATE: the file must contain a `## Evidence` section "
+        "citing at least one existing evidence path (backtick-quoted) and "
+        "at least one commit sha. Speculation must be labeled as such.",
+    ]
     return "\n".join([
         "You are the historian: explain WHERE the patched problem came "
         "from (问题由来) and how the series addresses it.",
@@ -356,20 +401,7 @@ def attribution_prompt(
         "",
         "# Mission (E_attr)",
         "",
-        "The kernel tree is READ-ONLY but fully available to you for "
-        "archaeology: `git log`, `git blame`, `git log -S...` on the "
-        "affected files are your tools (read-only, cheap).",
-        "",
-        "Write `attribution.md` in the iteration dir:",
-        "- When/how the problem was introduced (commit, release, binding "
-        "change, hardware quirk — cite the sha).",
-        "- Why it went unnoticed until now (if determinable).",
-        "- The mechanism of the fix in this series, hunk by hunk.",
-        "- Scope: who else is affected by the same root cause.",
-        "",
-        "MACHINE GATE: the file must contain a `## Evidence` section "
-        "citing at least one existing evidence path (backtick-quoted) and "
-        "at least one commit sha. Speculation must be labeled as such.",
+        *mission,
     ])
 
 
