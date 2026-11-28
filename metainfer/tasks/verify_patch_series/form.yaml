@@ -1,0 +1,87 @@
+# Question bank for the `verify-patch-series` task type.
+#
+# The contract is FROZEN at task creation: every field below lands flat in
+# requirements.json and is stamped into every agent prompt under
+# "# Task requirements (frozen)".  Changing a contract value while a run is
+# live is a human decision (the overseer classifies it as `contract` →
+# human_gate), never an automatic one.
+#
+# Five verification axes (all machine-gated by the oracle):
+#   1. apply      — series applies cleanly onto the frozen base
+#   2. build      — patched tree builds the frozen targets
+#   3. function   — frozen post-check commands pass on the patched tree
+#   4. regression — no NEW failures vs base (schema violations that appear
+#                   only on the patched tree; unchanged artifacts identical)
+#   5. claim      — the claimed problem FAILS on base and PASSES on patched
+# A sixth, agent-owned axis: attribution (问题由来 — where the problem came
+# from), machine-checked for evidence citations only.
+
+- key: patch_series_path
+  question: "Path to the patch series to verify (mbox file, a single .patch, or a directory of .patch files):"
+  header: "Patch series"
+  required: true
+  form: file
+
+- key: kernel_source
+  question: "Path to the kernel git tree the series targets (read-only; the oracle creates its own worktrees):"
+  header: "Kernel tree"
+  required: true
+  form: file
+
+- key: base_commit
+  question: "Frozen base commit/ref to verify against (default: current HEAD of the kernel tree):"
+  header: "Base commit"
+  required: false
+
+- key: arch
+  question: "Target architecture for the build gate:"
+  header: "Arch"
+  required: false
+  default: "arm64"
+
+- key: cross_compile
+  question: "CROSS_COMPILE prefix (leave empty for a native arm64 build host):"
+  header: "Cross prefix"
+  required: false
+
+- key: build_targets
+  question: "Space-separated make targets for the build gate (dtb-only verification keeps this fast):"
+  header: "Build targets"
+  required: false
+  default: "dtbs"
+
+- key: schema_check
+  question: "Run the devicetree schema gate (make dtbs_check) on the patched tree?"
+  header: "DT schema"
+  required: false
+  multi: false
+  default: "dtbs_check (if dtschema available)"
+  options:
+    - label: "dtbs_check (if dtschema available)"
+      description: "Run make ARCH=<arch> dtbs_check; new violations vs base fail the regression axis"
+    - label: "skip"
+      description: "Skip the schema gate (not recommended for DTS-touching patches)"
+
+- key: dt_schema_files
+  question: "Optional DT_SCHEMA_FILES filter (space-separated binding files, empty = all):"
+  header: "Schema scope"
+  required: false
+
+- key: extra_post_cmds
+  question: "Frozen post-check commands run inside the PATCHED worktree, one per line; any non-zero exit fails the function axis:"
+  header: "Post checks"
+  required: false
+  form: textarea
+
+- key: repro_cmd
+  question: "Frozen reproduction command for the claimed problem (optional; if empty, the B phase derives one and the D review gate must confirm it tests the claim). It must FAIL on base and PASS on patched:"
+  header: "Repro recipe"
+  required: false
+  form: textarea
+
+- key: max_iterations
+  question: "Max verification iterations (each iteration strengthens the evidence chain; the patch itself is never modified):"
+  header: "Iterations"
+  required: false
+  default: 5
+  form: number

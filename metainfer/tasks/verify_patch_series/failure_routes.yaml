@@ -1,0 +1,125 @@
+# Failure routes for the verify-patch-series C_debug phase.
+#
+# A route maps a gate failure's text to:
+#   category        — artifact (the patch's fault; a FINDING, never retried
+#                     by looping), infra (environment; bounded retry
+#                     allowed), contract (human gate), or knowledge
+#   likely_files    — where the debugger should look first
+#   targeted_checks — cheap re-verification commands for the debugger
+#   debugger_timeout_s — wall-clock budget for the diagnosis agent
+#
+# The route set is a generator ASSET: new recurring failure shapes get
+# added after a run exposes them (candidate_only → human review → add
+# route + playbook entry together).
+
+defaults:
+  category: unclassified
+  debugger_timeout_s: 900
+  likely_files: []
+  targeted_checks: []
+  priority: 50
+
+routes:
+  - id: apply_conflict
+    match_any:
+      - "does not apply"
+      - "patch failed"
+      - "patch does not match"
+      - "already exists in working directory"
+      - "CONFLICT"
+    category: artifact
+    priority: 80
+    likely_files:
+      - "<patch_series_path>"
+      - "<state_dir>/resolved_contract.json"
+    targeted_checks:
+      - "git -C <kernel_source> rev-parse <base_commit>"
+      - "git -C <worktree> apply --check -v3 <patch>"
+
+  - id: base_build_failure
+    match_any:
+      - "frozen BASE tree does not build"
+      - "No rule to make target"
+      - "No such file or directory" 
+    category: infra
+    priority: 90
+    likely_files:
+      - "gate-build-base.log"
+    targeted_checks:
+      - "make -C <wt-base> ARCH=<arch> <targets> -n"
+
+  - id: patched_build_failure
+    match_any:
+      - "patched build rc="
+    category: artifact
+    priority: 70
+    likely_files:
+      - "gate-build-patched.log"
+      - "<patch_files>"
+    targeted_checks:
+      - "make -C <wt-patched> ARCH=<arch> <targets> -j1"
+
+  - id: schema_new_violation
+    match_any:
+      - "NEW vs base"
+      - "unevaluated"
+      - "failed to match"
+    category: artifact
+    priority: 65
+    likely_files:
+      - "gate-schema-patched.log"
+      - "Documentation/devicetree/bindings/"
+    targeted_checks:
+      - "make -C <wt-patched> ARCH=<arch> DT_SCHEMA_FILES=<binding> dtbs_check"
+
+  - id: repro_not_reproduced
+    match_any:
+      - "claim NOT reproduced"
+    category: contract
+    priority: 85
+    likely_files:
+      - "repro-base.log"
+      - "plan.md"
+    targeted_checks: []
+
+  - id: repro_not_solved
+    match_any:
+      - "claim NOT solved"
+    category: artifact
+    priority: 60
+    likely_files:
+      - "repro-patched.log"
+      - "repro/run.sh"
+    targeted_checks: []
+
+  - id: regression_unexpected
+    match_any:
+      - "unexpected change"
+      - "(missing in patched)"
+    category: artifact
+    priority: 60
+    likely_files:
+      - "oracle-report.json"
+    targeted_checks:
+      - "cmp <wt-base>/<dtb> <wt-patched>/<dtb>"
+
+  - id: extra_cmd_failure
+    match_any:
+      - "post-check command"
+    category: artifact
+    priority: 55
+    likely_files:
+      - "gate-extra-"
+    targeted_checks: []
+
+  - id: evidence_missing
+    match_any:
+      - "no reproducer available"
+      - "review gate is missing"
+      - "expected explicit"
+    category: generator
+    priority: 40
+    likely_files:
+      - "plan.md"
+      - "repro/run.sh"
+    targeted_checks: []

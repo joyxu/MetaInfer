@@ -1,0 +1,47 @@
+# Deterministic knowledge route for verify-patch-series.
+#
+# machine-readable source of truth for which notebook each role must
+# read.  Adding a document without registering it here is a bug: the
+# router will never deliver it and the reader tests will fail.
+
+documents:
+  validation-dtbs-check:
+    path: validation/dtbs_check.md
+    summary: How to read dtbs_check violations and attribute new-vs-preexisting ones.
+    kind: contract
+  validation-git-apply:
+    path: validation/git_apply.md
+    summary: Patch-application failure shapes and what each means.
+    kind: contract
+  process-attribution:
+    path: process/attribution.md
+    summary: Standard archaeology moves for 问题由来 analysis.
+    kind: reference-source
+
+role_routes:
+  planner:
+    required: [validation-git-apply]
+    optional: [validation-dtbs-check]
+    optional_limit: 1
+  repro_engineer:
+    required: []
+    optional: [validation-dtbs-check]
+    optional_limit: 1
+  reviewer:
+    required: [validation-git-apply, validation-dtbs-check]
+    optional: []
+    optional_limit: 0
+  historian:
+    required: [process-attribution]
+    optional: [validation-dtbs-check]
+    optional_limit: 1
+  c_debugger:
+    required: [validation-git-apply]
+    optional: [validation-dtbs-check]
+    optional_limit: 1
+
+# requirement_routes / context_routes: the starter set keeps routing
+# role-level only.  When the domain grows (e.g. platform-specific DTS
+# quirks), add requirement_routes keyed on contract fields here.
+requirement_routes: []
+context_routes: []

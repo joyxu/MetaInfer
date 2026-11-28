@@ -1,0 +1,128 @@
+# Failure playbook for the verify-patch-series C_debug phase.
+#
+# One entry per route id in failure_routes.yaml (the loader enforces the
+# id sets match exactly).  These are the DISCIPLINE rules the debugger
+# agent must follow while diagnosing a gate failure.  The playbook is a
+# generator asset: entries are added after real runs expose new failure
+# shapes — always candidate_only first, promoted by a human.
+
+defaults:
+  root_cause_checks:
+    - "Identify the FIRST concrete error line, not a later warning."
+    - "State which gate produced the evidence before proposing anything."
+  evidence_required:
+    - "Write findings to failure-diagnosis.md with a '## Evidence' section
+       citing exact log paths and line numbers."
+
+routes:
+  apply_conflict:
+    root_cause_checks:
+      - "Run git apply --check -v3 and quote the first rejected hunk."
+      - "Confirm the frozen base commit really is the intended parent
+         (git log -1 <base_commit> in the kernel tree)."
+      - "Check for ordering problems between the patch files themselves."
+    evidence_required:
+      - "List each rejected hunk with file + line range."
+      - "Do NOT resolve the conflict by editing the patch series — this
+         task verifies, it never modifies the series."
+      - "If the series targets a different base than the contract froze,
+         stop and flag a contract problem (human gate)."
+    likely_files:
+      - "failure-diagnosis.md"
+    required_documents:
+      - "validation-git-apply"
+
+  base_build_failure:
+    root_cause_checks:
+      - "The BASE tree must build before ANY comparison means anything."
+      - "Check for missing toolchain (cross prefix), missing dtschema,
+         stale worktrees, or a moved base commit."
+    evidence_required:
+      - "Quote the first failing make line from gate-build-base.log."
+      - "Do not blame the patch series for a base-tree problem."
+    likely_files:
+      - "failure-diagnosis.md"
+    required_documents: []
+
+  patched_build_failure:
+    root_cause_checks:
+      - "Reproduce the first error with -j1 for a stable single-threaded
+         trace."
+      - "Map each compile error back to the hunk that introduced it."
+    evidence_required:
+      - "For each error: file, line, the patch hunk that touched it."
+    likely_files:
+      - "failure-diagnosis.md"
+    required_documents: []
+
+  schema_new_violation:
+    root_cause_checks:
+      - "Read the violation with the DT binding it cites."
+      - "Check whether the violation exists on BASE too (then it is
+         pre-existing, not introduced)."
+    evidence_required:
+      - "Classify each NEW violation: missing binding, wrong type,
+         unevaluated property, or unit-address mismatch."
+    likely_files:
+      - "failure-diagnosis.md"
+    required_documents:
+      - "validation-dtbs-check"
+
+  repro_not_reproduced:
+    root_cause_checks:
+      - "Determine whether the reproducer tests what the commit message
+         actually claims."
+      - "Check the repro command runs in the right tree (BASE_TREE env)."
+    evidence_required:
+      - "Quote the exact claim text from the patch's commit message."
+      - "If the claim itself seems wrong, say so — that is a contract
+         problem for a human, not something to paper over."
+    likely_files:
+      - "failure-diagnosis.md"
+    required_documents: []
+
+  repro_not_solved:
+    root_cause_checks:
+      - "Verify the patch hunk actually covers the code path the repro
+         exercises."
+      - "Check for a second code path with the same defect."
+    evidence_required:
+      - "Trace the repro failure to the specific hunk that should have
+         fixed it."
+    likely_files:
+      - "failure-diagnosis.md"
+    required_documents: []
+
+  regression_unexpected:
+    root_cause_checks:
+      - "For each unexpected dtb change, find which series file plausibly
+         rebuilt it (includes, Makefiles, headers)."
+      - "A change with NO plausible input in the series is a real finding —
+         document it, do not explain it away."
+    evidence_required:
+      - "Per unexpected change: dtb path, diffstat, suspected cause."
+    likely_files:
+      - "failure-diagnosis.md"
+    required_documents:
+      - "validation-dtbs-check"
+
+  extra_cmd_failure:
+    root_cause_checks:
+      - "Run the failed command manually in the patched worktree."
+      - "Distinguish command-recipe problems (missing env/tools → infra)
+         from genuine functional failures (→ patch finding)."
+    evidence_required:
+      - "Quote the command's stderr tail."
+    likely_files:
+      - "failure-diagnosis.md"
+    required_documents: []
+
+  evidence_missing:
+    root_cause_checks:
+      - "The verification loop needs a plan covering every patch and a
+         reproducer the review gate can defend."
+    evidence_required:
+      - "State precisely which evidence artifact is missing."
+    likely_files:
+      - "failure-diagnosis.md"
+    required_documents: []
