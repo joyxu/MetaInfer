@@ -162,6 +162,16 @@ class SshTransport:
             return CmdResult(127, "", str(exc), orig_cmd, str(cwd))
 
 
+def normalize_remote_mode(value: Any) -> str:
+    """Normalize the form's remote_mode answer to "local" | "ssh".
+
+    The WebUI stores the select LABEL (e.g. "ssh (remote arm64 server)"),
+    not a machine value — treat anything containing "ssh" as remote mode.
+    """
+    mode = str(value or "local").strip().lower()
+    return "ssh" if "ssh" in mode else "local"
+
+
 def build_transport(contract: Dict[str, Any]) -> Union["LocalTransport", "SshTransport"]:
     """Build the transport the contract asks for.
 
@@ -169,7 +179,7 @@ def build_transport(contract: Dict[str, Any]) -> Union["LocalTransport", "SshTra
     full ``remote_ssh_command`` prefix or a ``remote_host`` (default
     ``ssh`` invocation is composed then).
     """
-    if contract.get("remote_mode") != "ssh":
+    if normalize_remote_mode(contract.get("remote_mode")) != "ssh":
         return LocalTransport()
     ssh_command = str(contract.get("remote_ssh_command") or "").strip()
     if ssh_command:

@@ -87,6 +87,11 @@ def run_with_requirements(
         )
 
     store = StateStore(state_dir)
+    # run.json must exist before the pipeline's first update_run() —
+    # init_or_resume is idempotent and also tells us whether this is a
+    # crash-recovery restart (the pipeline then discards the incomplete
+    # top iteration and continues after the last complete one).
+    _run_status, is_resume = store.init_or_resume(task_id)
 
     # ---- Contract first: refuse to start on an unusable contract. ----
     try:
@@ -170,7 +175,7 @@ def run_with_requirements(
         manager, pid_file=pid_file,
     )
     try:
-        pipeline.run()
+        pipeline.run(is_resume=is_resume)
     finally:
         restore_signals()
         clear_pid_file(pid_file)

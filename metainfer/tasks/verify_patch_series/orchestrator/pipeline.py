@@ -130,15 +130,27 @@ class Pipeline:
 
     def _scan_forbidden(self, result: AgentResult) -> Optional[str]:
         """Agents verify; they never mutate the series, the kernel tree,
-        or oracle worktrees.  Prompts are not an enforcement boundary —
-        the event stream is scanned post-hoc and violations fail the
-        phase."""
+        or oracle worktrees, and in ssh mode they must not bypass the
+        oracle by reaching the gate host themselves.
+
+        Prompts are not an enforcement boundary — the event stream is
+        scanned post-hoc.  IMPORTANT: only BASH tool invocations are
+        scanned, not the whole event blob: agents legitimately *mention*
+        the remote host or the ssh command in prose and artifacts
+        (quoting the frozen contract), and flagging mere mentions burned
+        a whole iteration once (B_repro false positive)."""
         kernel = str(self.contract.get("kernel_source", ""))
         wt_root_local = str(self.cfg.state_dir / "wt")
-        blob = json.dumps(
-            {"events": result.events, "text": result.final_text},
-            default=str,
-        )
+        bash_cmds: List[str] = []
+        for ev in result.events or []:
+            if not isinstance(ev, dict):
+                continue
+            part = ev.get("part")
+            if not isinstance(part, dict) or part.get("tool") != "bash":
+                continue
+            bash_cmds.append(json.dumps(part.get("input", {}),
+                                         default=str))
+        blob = "\n".join(bash_cmds)
         forbidden = [
             f"git -C {kernel} am",
             f"git -C {kernel} apply",
@@ -149,12 +161,13 @@ class Pipeline:
             wt_root_local + "/",
             "git push",
         ]
-        # ssh mode: agents must not bypass the oracle by reaching the
-        # gate host themselves.
-        for key in ("remote_host", "remote_ssh_command"):
-            value = str(self.contract.get(key) or "")
-            if value:
-                forbidden.append(value)
+        # ssh mode: action-shaped needles only — an actual ssh/sshpass
+        # RUN in a bash tool, never a bare mention of the host.
+        remote_host = str(self.contract.get("remote_host") or "")
+        if self.contract.get("remote_mode") == "ssh":
+            forbidden.append("sshpass")
+            if remote_host:
+                forbidden.append(f"ssh {remote_host}")
         for needle in forbidden:
             if needle in blob:
                 return f"forbidden command pattern detected: {needle!r}"
@@ -202,9 +215,20 @@ class Pipeline:
     # Main loop
     # ------------------------------------------------------------------ #
 
-    def run(self) -> None:
+    def run(self, is_resume: bool = False) -> None:
         max_iter = int(self.contract.get("max_iterations", 5) or 5)
-        n = 0
+        if is_resume:
+            # Crash recovery: drop the top incomplete iteration (its dir
+            # and record) and continue after the last complete one.
+            dropped = self.workspace.discard_latest_incomplete()
+            if dropped is not None:
+                self.store.delete_iteration(dropped)
+                self.store.append_timeline(
+                    "iteration_discarded",
+                    {"iteration": dropped,
+                     "reason": "incomplete at orchestrator resume"},
+                )
+        n = self.workspace.latest_complete_number()
         while n < max_iter:
             if self._budget_aborted():
                 self.store.update_run(

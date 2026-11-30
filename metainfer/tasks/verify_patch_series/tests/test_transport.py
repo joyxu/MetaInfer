@@ -106,3 +106,19 @@ def test_build_transport_ssh_requires_target():
 def test_remote_flag():
     assert LocalTransport().remote is False
     assert SshTransport(["echo"]).remote is True
+
+
+def test_build_transport_normalizes_form_labels():
+    """The WebUI stores select LABELS, not machine values — regression
+    test for the contract-rejected-with-ssh-mode bug."""
+    t = build_transport({"remote_mode": "ssh (remote arm64 server)",
+                         "remote_host": "xuwei@192.168.90.48"})
+    assert isinstance(t, SshTransport)
+    t = build_transport({"remote_mode": "local (this host)"})
+    assert isinstance(t, LocalTransport)
+    # canonical machine values still work
+    assert isinstance(
+        build_transport({"remote_mode": "ssh",
+                         "remote_host": "a@b"}), SshTransport)
+    assert isinstance(build_transport({"remote_mode": "local"}),
+                      LocalTransport)
