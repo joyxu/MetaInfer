@@ -31,7 +31,7 @@ from metainfer.orchestrator.requirements import (
     req_field,
     req_field_int,
 )
-from .oracles.transport import (
+from metainfer.orchestrator.transport import (
     CmdResult,
     LocalTransport,
     SshTransport,

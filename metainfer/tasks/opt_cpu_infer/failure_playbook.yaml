@@ -1,0 +1,38 @@
+# Discipline rules the C_debug agent must follow per route.
+
+defaults:
+  root_cause_checks:
+    - "Identify the FIRST concrete error line, not a later warning."
+    - "State which gate produced the evidence before proposing anything."
+  evidence_required:
+    - "Write findings to failure-diagnosis.md with a '## Evidence' section."
+
+routes:
+  worktree_failure:
+    root_cause_checks:
+      - "The source tree must be a CLEAN git checkout at the frozen commit."
+      - "Check for stale candidate worktrees blocking the path."
+    evidence_required: []
+  patch_reject:
+    root_cause_checks:
+      - "Quote the first rejected hunk (git apply --check -v3)."
+      - "Confirm the patch is against the frozen commit, not the working tree."
+    evidence_required:
+      - "Do NOT edit the patch to force it through — report the mismatch."
+  cmake_configure_failure:
+    root_cause_checks:
+      - "Read the first CMake Error line; flag values (e.g. unknown -D options) are candidate-authoring bugs."
+    evidence_required: []
+  build_failure:
+    root_cause_checks:
+      - "Reproduce with -j1 for a stable trace; map the first error to the patch hunk."
+    evidence_required: []
+  baseline_measurement_failure:
+    root_cause_checks:
+      - "The baseline build must be runnable; a broken contract template (no PPL/bench row) is a human-gate problem."
+    evidence_required:
+      - "Do not proceed by re-measuring with modified commands — the contract is frozen."
+  upload_failure:
+    root_cause_checks:
+      - "Check gate-host disk space and permissions on remote_workdir."
+    evidence_required: []

@@ -1,0 +1,38 @@
+# Deterministic knowledge route for opt-cpu-infer.
+# Package notebooks + KPBot originals (injected by prompts.knowledge_route
+# from contract.kpbot_skills_dir) form the per-role reading list.
+
+documents:
+  aarch64-cpu-infer-tuning:
+    path: tuning/aarch64-cpu-infer.md
+    summary: Optimization levers for CPU LLM inference on aarch64 (build flags, SIMD, threads, NUMA).
+    kind: reference-source
+  kpbot-method:
+    path: process/kpbot-method.md
+    summary: The KPBot profiling/optimization methodology this loop follows (evidence chains, mechanism classes).
+    kind: contract
+
+role_routes:
+  planner:
+    required: [aarch64-cpu-infer-tuning, kpbot-method]
+    optional: []
+    optional_limit: 0
+  implementer:
+    required: [aarch64-cpu-infer-tuning]
+    optional: []
+    optional_limit: 0
+  reviewer:
+    required: [kpbot-method]
+    optional: []
+    optional_limit: 0
+  perf_planner:
+    required: [kpbot-method, aarch64-cpu-infer-tuning]
+    optional: []
+    optional_limit: 0
+  c_debugger:
+    required: []
+    optional: [aarch64-cpu-infer-tuning]
+    optional_limit: 1
+
+requirement_routes: []
+context_routes: []

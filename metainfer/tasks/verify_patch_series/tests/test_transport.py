@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from metainfer.tasks.verify_patch_series.orchestrator.oracles.transport import (
+from metainfer.orchestrator.transport import (
     LocalTransport,
     SshTransport,
     build_transport,

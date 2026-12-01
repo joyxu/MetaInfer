@@ -1,0 +1,53 @@
+# Failure routes for the opt-cpu-infer C_debug phase (infra-class ladder
+# failures).  Candidate build/correctness/perf FAILURES are findings,
+# not routes — they flow to review/analysis with their evidence.
+
+defaults:
+  category: unclassified
+  debugger_timeout_s: 900
+  likely_files: []
+  targeted_checks: []
+  priority: 50
+
+routes:
+  - id: worktree_failure
+    match_any: ["git worktree add failed", "is not a git work tree", "has uncommitted changes"]
+    category: infra
+    priority: 90
+    likely_files: ["resolved_contract.json"]
+    targeted_checks: ["git -C <llama_dir> status --porcelain"]
+
+  - id: patch_reject
+    match_any: ["does not apply", "patch failed"]
+    category: artifact
+    priority: 80
+    likely_files: ["change/change.patch"]
+    targeted_checks: ["git apply --check -v3"]
+
+  - id: cmake_configure_failure
+    match_any: ["cmake configure failed", "CMake Error"]
+    category: artifact
+    priority: 70
+    likely_files: ["gate-cmake-*.log", "change/cmake-flags.txt"]
+    targeted_checks: []
+
+  - id: build_failure
+    match_any: ["candidate build failed", "error:"]
+    category: artifact
+    priority: 65
+    likely_files: ["gate-build-*.log", "change/change.patch"]
+    targeted_checks: ["cmake --build <build> -j1"]
+
+  - id: baseline_measurement_failure
+    match_any: ["baseline correctness command produced no PPL", "baseline bench produced no", "baseline measurement failed"]
+    category: contract
+    priority: 85
+    likely_files: ["baseline-correctness.log", "baseline-bench.log"]
+    targeted_checks: []
+
+  - id: upload_failure
+    match_any: ["cannot upload"]
+    category: infra
+    priority: 60
+    likely_files: []
+    targeted_checks: []

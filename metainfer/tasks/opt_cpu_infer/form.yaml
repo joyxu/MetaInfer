@@ -1,0 +1,126 @@
+# Question bank for the `opt-cpu-infer` task type.
+#
+# The optimization targets are FROZEN at task creation: the application,
+# the frozen source commit, the baseline build (read-only), the model,
+# the benchmark/correctness command templates, and the acceptance
+# threshold. Agents author ONE change per iteration; the oracle replays
+# it in an isolated worktree and ratchets against the machine-measured
+# baseline.
+
+- key: app_root
+  question: "Remote root of the CPU-inference environment (the repo containing llama.cpp/, models/, scripts/):"
+  header: "App root"
+  required: true
+  form: file
+
+- key: llama_dir
+  question: "llama.cpp source dir (default: <app_root>/llama.cpp). Must be a CLEAN git tree — candidates branch off the frozen commit:"
+  header: "Source dir"
+  required: false
+
+- key: base_build_dir
+  question: "The untouched baseline build dir (default: <llama_dir>/build). The ratchet floor is measured from HERE:"
+  header: "Baseline build"
+  required: false
+
+- key: model_path
+  question: "GGUF model used by benchmark and correctness (full path on the gate host):"
+  header: "Model"
+  required: true
+  form: file
+
+- key: corpus_file
+  question: "Corpus file for the perplexity correctness gate (full path):"
+  header: "Corpus"
+  required: true
+  form: file
+
+- key: bench_threads
+  question: "Thread count for the primary benchmark measurement:"
+  header: "Threads"
+  required: false
+  default: 32
+  form: number
+
+- key: primary_test
+  question: "Primary metric (llama-bench test name; tg = token generation, pp = prompt processing):"
+  header: "Primary"
+  required: false
+  default: "tg128"
+
+- key: secondary_test
+  question: "Secondary metric (recorded, non-gating):"
+  header: "Secondary"
+  required: false
+  default: "pp512"
+
+- key: bench_cmd
+  question: "Benchmark command template ({BIN},{MODEL},{THREADS} placeholders; must print a llama-bench-style table):"
+  header: "Bench cmd"
+  required: false
+  form: textarea
+
+- key: correctness_cmd
+  question: "Correctness command template (must print a PPL value; candidates must stay within tolerance of baseline):"
+  header: "Correct cmd"
+  required: false
+  form: textarea
+
+- key: base_cmake_args
+  question: "Frozen base cmake args for every candidate build (candidate flags are APPENDED to these):"
+  header: "Cmake base"
+  required: false
+  form: textarea
+
+- key: ppl_tolerance_pct
+  question: "Max acceptable perplexity drift vs baseline (%):"
+  header: "PPL tol %"
+  required: false
+  default: 1.0
+  form: number
+
+- key: min_improvement_pct
+  question: "Minimum primary-metric improvement to ACCEPT a candidate (%):"
+  header: "Min gain %"
+  required: false
+  default: 3.0
+  form: number
+
+- key: max_iterations
+  question: "Max optimization iterations (one hypothesis per iteration, ratchet across them):"
+  header: "Iterations"
+  required: false
+  default: 5
+  form: number
+
+- key: kpbot_skills_dir
+  question: "LOCAL KPBot checkout whose skills feed the knowledge route (e.g. /home/joyxu/code/KPBot):"
+  header: "KPBot"
+  required: false
+
+- key: remote_mode
+  question: "Where does the application run?"
+  header: "Exec mode"
+  required: false
+  multi: false
+  default: "local (this host)"
+  options:
+    - label: "local (this host)"
+      description: "Application, baseline build and candidate builds run on this machine"
+    - label: "ssh (remote arm64 server)"
+      description: "MetaInfer and agents stay here; worktrees, builds and benchmarks run on the remote gate host. App paths below are REMOTE paths."
+
+- key: remote_host
+  question: "SSH target (user@host) for remote mode; ignored in local mode:"
+  header: "SSH host"
+  required: false
+
+- key: remote_ssh_command
+  question: "Full SSH command prefix, overrides remote_host (needed for password hosts, e.g. \"sshpass -p '…' ssh -F /dev/null -o StrictHostKeyChecking=no user@host\"):"
+  header: "SSH command"
+  required: false
+
+- key: remote_workdir
+  question: "Remote scratch dir for candidate worktrees+builds (default ~/.metainfer-opt-wt on the remote host):"
+  header: "Remote workdir"
+  required: false
