@@ -18,3 +18,8 @@ iterations/
 .vscode/
 .idea/
 .DS_Store
+
+# Per-node runtime state (task workspaces, requirements.json with
+# credentials, oracle logs). Never commit: requirements.json embeds the
+# ssh/sshpass credentials of the gate host.
+nodes/
