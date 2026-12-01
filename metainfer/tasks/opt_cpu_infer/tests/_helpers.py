@@ -44,8 +44,9 @@ echo "| qwen2 1B Q4_K       | 462 MiB |    630 M | CPU     |     $TS_T |    pp51
 PERPLEXITY_IN = """\
 #!/bin/bash
 . "$(dirname "$0")/speed.conf"
-echo "perplexity: computing perplexity over 2 chunks"
-echo "Final estimate: PPL = $PPL"
+# llama.cpp prints logs to stderr; the final PPL line lives there.
+echo "perplexity: computing perplexity over 2 chunks" >&2
+echo "Final estimate: PPL = $PPL" >&2
 """
 
 SPEED_CONF = """\

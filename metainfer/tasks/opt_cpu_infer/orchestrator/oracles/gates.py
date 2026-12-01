@@ -188,7 +188,8 @@ class OptGateRunner:
             None, Path("/"), CORRECTNESS_TIMEOUT_S, "baseline-correctness.log",
         )
         stage["evidence_files"].append("baseline-correctness.log")
-        ppl = self._parse_ppl(corr.stdout)
+        # llama.cpp logs to STDERR; the PPL line lives there.
+        ppl = self._parse_ppl(corr.stdout + "\n" + corr.stderr)
         if ppl is None:
             raise GateInfraError(
                 "baseline correctness command produced no PPL; see "
@@ -370,7 +371,7 @@ class OptGateRunner:
             f"cand-{n}-correctness.log",
         )
         stage["evidence_files"].append(f"cand-{n}-correctness.log")
-        cand_ppl = self._parse_ppl(corr.stdout)
+        cand_ppl = self._parse_ppl(corr.stdout + "\n" + corr.stderr)
         if cand_ppl is None:
             stage.update(passed=False,
                          summary="candidate produced no PPL output")

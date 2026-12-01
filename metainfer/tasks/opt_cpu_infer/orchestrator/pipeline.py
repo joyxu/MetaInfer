@@ -59,7 +59,7 @@ class Pipeline:
         )
         self.runner = OptGateRunner(
             self.contract,
-            logs_dir=cfg.logs_root / "cur",   # replaced per iteration
+            logs_dir=cfg.logs_root / "000-baseline",  # switched per iteration
             state_dir=cfg.state_dir,
         )
         self._runner_logs_root = cfg.logs_root
