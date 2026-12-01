@@ -153,12 +153,18 @@ class OptGateRunner:
             script += Path(env_script).read_text(
                 encoding="utf-8", errors="replace").strip() + "\n"
         script += resolved_cmd + "\n"
-        composed = f"# composed script (env + cmd)\n{script}"
         res = self.transport.run_stdin(["bash", "-s"], script, cwd,
                                        timeout_s)
-        res = CmdResult(res.rc, composed + "\n--- stdout ---\n" + res.stdout,
-                        res.stderr, res.cmd, res.cwd)
-        _write_log(self.logs_dir, log_name, res)
+        # Evidence: the composed script (env.sh included) goes into the
+        # LOG so reviewers can see exactly what ran. The PARSEABLE
+        # stdout stays pure — a contaminated stream once let a comment
+        # line in env.sh ("... tg128 -9.01% (178.73±15.12 ...) ...")
+        # shadow the real bench table for BOTH metrics.
+        logged = CmdResult(res.rc,
+                           f"# composed script (env + cmd):\n{script}\n"
+                           + res.stdout,
+                           res.stderr, res.cmd, res.cwd)
+        _write_log(self.logs_dir, log_name, logged)
         return res
 
     # ------------------------------------------------------------------ #
@@ -167,7 +173,9 @@ class OptGateRunner:
 
     @staticmethod
     def _parse_ppl(text: str) -> Optional[float]:
-        matches = _PPL_RE.findall(text)
+        clean = [ln for ln in text.splitlines()
+                 if not ln.lstrip().startswith("#")]
+        matches = _PPL_RE.findall("\n".join(clean))
         if not matches:
             return None
         return float(matches[-1])
@@ -175,12 +183,24 @@ class OptGateRunner:
     @staticmethod
     def _parse_ts(text: str, test: str) -> Optional[float]:
         """Parse llama-bench's markdown table: the row for ``test`` and
-        the number before the ± column."""
+        the number before the ± column.
+
+        Hardened after a real incident: the composed-script echo used to
+        precede the table in the parseable stream, and an env.sh COMMENT
+        quoting a previous result ("... tg128 -9.01% (178.73±15.12) ...")
+        was matched first for both metrics. Now: only markdown table rows
+        count, comments are skipped, and the LAST match wins (the real
+        table trails any preamble)."""
+        matches = []
         for line in text.splitlines():
-            if test in line:
+            if line.lstrip().startswith("#"):
+                continue
+            if "|" in line and test in line:
                 m = _TS_RE.search(line)
                 if m:
-                    return float(m.group(1))
+                    matches.append(float(m.group(1)))
+        if matches:
+            return matches[-1]
         return None
 
     # ------------------------------------------------------------------ #

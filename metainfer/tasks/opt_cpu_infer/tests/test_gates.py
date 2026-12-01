@@ -128,3 +128,25 @@ def test_cmake_flags_candidate(tmp_path: Path):
     report = runner.bench(1, change)
     # same numbers as baseline → not accepted
     assert report["accepted"] is False
+
+
+def test_bench_parse_survives_poisoned_env_comment(tmp_path: Path):
+    """Regression: an env.sh comment quoting a previous result must not
+    shadow the real bench table.  The composed-script echo used to put
+    env.sh content ahead of the table in the parseable stream."""
+    fix, contract, runner = _runner(make_fake_app(tmp_path), tmp_path)
+    runner.baseline()
+    poison = (
+        "# note to self: last run was tg128 -9.01% (178.73±15.12 vs "
+        "floor 196.42±3.06), pp512\n"
+        "export FOO=bar\n"
+    )
+    change = make_change_dir(tmp_path, env=poison)
+    runner.prepare(1, change)
+    runner.correctness(1, change)
+    report = runner.bench(1, change)
+    e = [s for s in report["stages"] if s["id"] == "E_perf"][0]
+    # the REAL table value (100.00 baseline numbers, env does nothing),
+    # NOT the poisoned 178.73 from the comment
+    assert e["primary_ts"] == 100.0
+    assert e["secondary_ts"] == 400.0
