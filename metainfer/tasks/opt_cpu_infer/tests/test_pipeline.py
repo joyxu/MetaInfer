@@ -96,7 +96,6 @@ def test_bad_hypothesis_consumes_iteration(tmp_path: Path):
     """A missing hypothesis.json fails the A gate; the loop moves on."""
     fix = make_fake_app(tmp_path / "fix")
 
-    from ._helpers import AGENTS_BY_ROLE
 
     def respond(spec) -> str:
         wd = Path(spec.workdir)
