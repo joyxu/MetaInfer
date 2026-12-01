@@ -55,6 +55,24 @@ def _atomic_write_json(path: Path, data: Dict[str, Any]) -> None:
     tmp.replace(path)
 
 
+_LOG_CAP_BYTES = 48 * 1024  # per stream head+tail cap
+
+
+def _clip(text: str) -> str:
+    """Cap a stream's size: keep head AND tail, mark the elided middle.
+    A failed build can spray thousands of error lines — persisting the
+    whole thing bloats the evidence dir and the agents' reading load."""
+    cap = _LOG_CAP_BYTES
+    if len(text.encode("utf-8", errors="replace")) <= 2 * cap:
+        return text
+    head = text[:cap]
+    tail = text[-cap:]
+    return (head
+            + f"\n... [clipped {len(text) - 2 * cap} bytes: middle elided "
+              f"by the evidence cap] ...\n"
+            + tail)
+
+
 def _write_log(logs_dir: Path, name: str, result: CmdResult) -> str:
     logs_dir.mkdir(parents=True, exist_ok=True)
     path = logs_dir / name
@@ -64,8 +82,8 @@ def _write_log(logs_dir: Path, name: str, result: CmdResult) -> str:
         f"# rc: {result.rc}\n"
     )
     path.write_text(
-        header + "\n--- stdout ---\n" + result.stdout
-        + "\n--- stderr ---\n" + result.stderr,
+        header + "\n--- stdout ---\n" + _clip(result.stdout)
+        + "\n--- stderr ---\n" + _clip(result.stderr),
         encoding="utf-8",
     )
     return name
