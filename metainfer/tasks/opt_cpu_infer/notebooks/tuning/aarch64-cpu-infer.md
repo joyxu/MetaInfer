@@ -38,3 +38,34 @@ CPU 后端优化。按 KPBot 瓶颈类组织；**一轮只动一个杠杆**，�
 
 - 每轮一个变量；不接受"顺手多改"——ratchet 只对单变量增量有意义。
 - llama-bench `-r 3` 的方差写在输出里；增益接近阈值时视为 INCONCLUSIVE 而非 accepted。
+
+## 本机实测档案（2026-12-01 第一轮 3 迭代，全部有证据背书——从这里出发，别重试已否定的）
+
+基线地板：tg128@32 = 196.42 t/s（困惑度 6.3423，ppl 容差锚）。机器：2s96c SMT，4 NUMA node。
+
+### 已被测量否定的（负结果档案，禁止无新证据重试）
+
+| 杠杆 | 实测 | 结论 |
+|---|---|---|
+| `GGML_NATIVE=ON`（ggml 原生探测） | 探测生成 clang 风格 `-march=...+nodotprod+noi8mm`，GCC 12 拒绝 → 构建必死 | 该路径在此主机不可用；要显式架构请用 `-DGGML_CPU_ARM_ARCH=<name>` + `NATIVE=OFF` 的 identity 配方 |
+| 静态绑核（单 node 集中 / spread 两形态） | 真值 181.96 t/s，**劣于不绑 ~7.4%**（两形态皆负） | 内核自由调度胜过试过的静态放置 |
+| "基线缺 dotprod/i8mm 内核" | system_info 实证基线二进制**已带** dotprod+i8mm+SVE 运行时派发 | 该前提不成立 |
+
+### 已验证可行的构建配方（identity recipe）
+
+`gcc 12.3.1 钉 + GGML_NATIVE=OFF + 基础参数` → 构建通过、困惑度漂移 **0.000%**。与基线同源工具链，是安全的候选基底。
+
+### 环境级阻塞（契约/IT 层，非循环内杠杆）
+
+- 主机 clang-17 已死（llvm-libs 17.0.6-45 与 clang 17.0.6-18 符号断裂，需 root 修复）；候选一律用 gcc。
+
+### 下轮杠杆（按证据强度排序，摘自上轮报告 §6）
+
+1. **memory/页放置——先做判别观测再选变体**：(A) 聚合带宽是墙 → `numactl --interleave=all`； (B) 页未收敛 → 绑核 + `--membind=0`。两者变体**相反**；判别法：`numastat -p <bench-pid>` 或 `/proc/<pid>/numa_maps` 在运行中途采样。技巧：env.sh 是 bench 前 source 的——可在其中起后台采样器（输出会随证据日志回流，不会污染表格解析）。
+2. **parallel/SMT 共位探针**：绑核机制是 `GOMP_CPU_AFFINITY`（libgomp 读它）。上轮失败的是 1 worker/物理核；**2 worker/核 × 16 核**（SMT 兄弟对共位）未试过——若恢复基线速率则证实 MLP 假说。注意 GOMP_CPU_AFFINITY 是空格分隔 CPU 列表。
+3. **build/armv8.6-a 钉**：`-DGGML_CPU_ARM_ARCH=armv8.6-a` + 显式扩展（sve2/bf16/lse），小先验，须过评审论证门槛。
+4. 契约级观察（操作员决策）：32 线程可能已在 tg 峰值右侧；地板定义在 32，改它需人批。
+
+### 解码的机制结论
+
+decode 是权重流带宽/延迟受限（0.5B Q4 = 462MB/token 访存流），prefill 不是；基线的"散布 4 node"放置是推断（从未实测过基线的自然放置）。
