@@ -110,7 +110,8 @@ class Pipeline:
 
     def _record(self, n, phases, *, status, started_at,
                 failure_reason=None, hypothesis=None, accepted=None,
-                gain_pct=None):
+                gain_pct=None, oracle_report=None,
+                oracle_report_stage_summary=None):
         rec: Dict[str, Any] = {
             "n": n, "status": status,
             "started_at": started_at, "ended_at": time.time(),
@@ -124,6 +125,8 @@ class Pipeline:
             rec["accepted"] = accepted
         if gain_pct is not None:
             rec["gain_pct"] = gain_pct
+        if oracle_report_stage_summary is not None:
+            rec["oracle_report_stage_summary"] = oracle_report_stage_summary
         self.iteration_summaries.append(rec)
         self.store.write_iteration(n, rec)
 

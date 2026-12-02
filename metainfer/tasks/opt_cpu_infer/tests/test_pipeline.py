@@ -117,3 +117,36 @@ def test_bad_hypothesis_consumes_iteration(tmp_path: Path):
     best = json.loads(
         (state_dir / "best_candidate.json").read_text(encoding="utf-8"))
     assert best["iteration"] == 2
+
+
+def test_review_rejection_after_real_gates_records_iteration(tmp_path: Path):
+    """Regression: a D NEEDS_FIX rejection after the oracle ran gates used
+    to raise TypeError in _record (missing oracle_report_stage_summary
+    kwarg) — silently killing the pre-restart orchestrator run."""
+    import json as _json
+    fix = make_fake_app(tmp_path / "fix")
+
+    def respond(spec) -> str:
+        wd = Path(spec.workdir)
+        if spec.role == "reviewer":
+            (wd / "review.md").write_text(
+                "## Review\n\nVerdict: NEEDS_FIX\n\nchain rejected\n",
+                encoding="utf-8")
+            return "rejected"
+        return agent_writer(fix, {1: 130.0, 2: 130.0})(spec)
+
+    store, pipeline, workspace_dir, state_dir = _build_pipeline(
+        tmp_path / "run", fix, respond)
+    pipeline.run()
+
+    run = store.load_run()
+    assert run.final_status == "success"
+    iters = store.load_all_iterations()
+    assert len(iters) == 2
+    for rec in iters:
+        assert rec["status"] == "failed"
+        assert "NEEDS_FIX" in rec["failure_reason"]
+        # the stage summary the close path attaches must actually persist
+        assert rec.get("oracle_report_stage_summary")
+    # rejected chains must not promote
+    assert not (state_dir / "best_candidate.json").exists()
