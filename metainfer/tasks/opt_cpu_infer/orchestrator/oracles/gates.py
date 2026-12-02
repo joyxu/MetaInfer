@@ -434,6 +434,17 @@ class OptGateRunner:
         report = self._load_report(n)
         base = self.baseline()
         stage = {"id": "E_perf", "evidence_files": []}
+        # Side observation: gate-host load at measurement time, so floor
+        # drift across sessions is attributable instead of confounded
+        # (round-2 report §4.5.2: two reviews couldn't attribute the
+        # 196.42 → 170.79 drift for lack of this data).
+        load = self._run(
+            ["bash", "-c",
+             'echo "loadavg: $(cat /proc/loadavg)"'],
+            Path("/"), 30,
+        )
+        _write_log(self.logs_dir, f"cand-{n}-loadavg.log", load)
+        stage["evidence_files"].append(f"cand-{n}-loadavg.log")
         out = self._run_with_env(
             self._resolve(self.c["bench_cmd"], d["cand_bin"]),
             change_dir / "env.sh", Path("/"), BENCH_TIMEOUT_S,

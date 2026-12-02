@@ -61,6 +61,12 @@ SKIP_ON_COPY = {
     "server.pid",
     "_import_test_*.py",   # transient smoke-test scaffolding the impl writes
     "*.tmp",
+    # Stale review verdicts from the previous iteration must not seed the
+    # new round: two consecutive opt-cpu-infer reviews had to spend a
+    # finding on "residual PASS could be misread" (round-2 iter2 F1,
+    # iter3 F3). The verdict chain is per-iteration; carry-forward would
+    # be a stale-copy hazard (see CLAUDE.md SSOT).
+    "review.md",
 }
 
 

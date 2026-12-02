@@ -69,3 +69,37 @@ CPU 后端优化。按 KPBot 瓶颈类组织；**一轮只动一个杠杆**，�
 ### 解码的机制结论
 
 decode 是权重流带宽/延迟受限（0.5B Q4 = 462MB/token 访存流），prefill 不是；基线的"散布 4 node"放置是推断（从未实测过基线的自然放置）。
+
+## 本机实测档案（2026-12-02 第二轮 3 迭代）——预取正结果 + 深化规律
+
+基线地板（当日）：tg128@32 = 170.79 t/s。三轮全链证据在 round-2 任务目录。
+
+### ✅ 正结果（已验证可复用）
+
+**gemv 权重流软件预取 → +5.12%（170.79 → 179.54 t/s），ppl 逐位不变。**
+- 位置：`ggml/src/ggml-cpu/arch/arm/repack.cpp` 的 `ggml_gemv_q4_K_8x8_q8_K` 与
+  `ggml_gemv_q6_K_8x8_q8_K`（i8mm 分支，Qwen2.5-0.5B 全部行维度 %8==0 派发实证）
+- 手法：`__builtin_prefetch(p, 0, 1)`，512B 提前量（≈197ns ≥ DRAM 150ns 延迟），每块 4×64B
+- 武装证据：基线 libggml-cpu.so 全库 prfm=0 → 候选 prfm=8 且全部落在两内核符号区间（objdump+nm 复核）
+- 配套 identity 配方（唯一可用候选基底）：`gcc + -DGGML_NATIVE=OFF
+  -DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16fml+fp16+sve+i8mm`
+- 复现工件：round-2 `WS/003/change/{cmake-flags.txt, change.patch}`（8 行纯增量）
+
+### 新增否证（负结果档案续）
+
+| 杠杆 | 实测 | 附加发现 |
+|---|---|---|
+| NUMA 四路条带化（页 interleave） | **−8.14%** | 匿名段确实条带化了（采样器实证 4×25%），但更慢 |
+| `GGML_OPENMP=OFF`（pthread 自旋池换 libgomp） | −2.79% | **方差 5.0%→0.46%**：libgomp 睡眠/唤醒→迁移是基线抖动源；同实现成本 ≤3% |
+
+### 规律（含 round-1 共四次成立，下轮必守）
+
+**"钉死状态全输"**：静态钉线程/页/同步的一切形态皆劣于内核自由调度（迁移彩票的均值反而探索到更好落点）。
+**消去法收口**：decode 停顿的唯一存活解释 = 访存延迟/MLP；24% 计算地板 + ≤3% 同步成本封顶。
+
+### Round-3 杠杆（按先验排序）
+
+1. **预取扩面**：pldl3keep 变体、提前量距离扫描（256B/1KB）、其余量化内核（q4_0/q8_0 gemv）同型插桩——正结果直接放大
+2. SMT 共位（`GOMP_CPU_AFFINITY` 2 worker/核×16 核）：MLP 假说独立验证；与"钉死全输"规律冲突，accept 先验低
+3. `OMP_WAIT_POLICY=active` 纯诊断探针（预期 ≤0，不占棘轮轮次）
+4. 契约级：线程数重标定需操作员（32 可能已在 tg 峰值右侧）；pp512 三轮 CV≤0.54% 可作计算类杠杆的灵敏判据
